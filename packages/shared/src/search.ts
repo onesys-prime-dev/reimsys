@@ -8,14 +8,22 @@ import { CLASSIFICATIONS, CLASSIFICATION_LABEL, RECEIPT_STATUSES, STATUS_LABEL, 
 export const SEARCH_MAX_TERMS = 8;
 export const SEARCH_TERM_MAX = 60;
 
+/** Commas and other marks people type between words are not part of them (but 1,284.50 keeps its comma). A plain loop: it stays fast on any input. */
+function trimMarks(s: string): string {
+  let from = 0;
+  let to = s.length;
+  while (from < to && ',;:.!?()'.includes(s.charAt(from))) from++;
+  while (to > from && ',;:!?()'.includes(s.charAt(to - 1))) to--;
+  return s.slice(from, to);
+}
+
 export function searchTerms(q: string | null | undefined): string[] {
   if (!q) return [];
   const out: string[] = [];
   const re = /"([^"]*)"|(\S+)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(q))) {
-    // Commas and other marks people type between words are not part of them (but 1,284.50 keeps its comma).
-    const t = (m[1] ?? m[2] ?? '').trim().replace(/^[,;:.!?()]+|[,;:!?()]+$/g, '').slice(0, SEARCH_TERM_MAX);
+    const t = trimMarks((m[1] ?? m[2] ?? '').trim()).slice(0, SEARCH_TERM_MAX);
     if (t && !out.some((x) => x.toLowerCase() === t.toLowerCase())) out.push(t);
   }
   return out.slice(0, SEARCH_MAX_TERMS);

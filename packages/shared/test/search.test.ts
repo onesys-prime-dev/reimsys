@@ -15,6 +15,16 @@ describe('what someone types in the search box', () => {
     expect(searchTerms(Array.from({ length: 20 }, (_, i) => `w${i}`).join(' '))).toHaveLength(SEARCH_MAX_TERMS);
     expect(searchTerms('x'.repeat(200))[0]).toHaveLength(60);
   });
+  it('keeps the marks that are part of a word, and drops a word that is only marks', () => {
+    expect(searchTerms('...!?(Sto.) 1,284.50; mercury.')).toEqual(['Sto.', '1,284.50', 'mercury.']);
+    expect(searchTerms('!!! ,,, fuel')).toEqual(['fuel']);
+  });
+  it('stays fast on a very long run of marks', () => {
+    const started = Date.now();
+    expect(searchTerms(`${'!'.repeat(200_000)}a`)).toEqual(['a']);
+    expect(searchTerms(`a${'!'.repeat(200_000)}b`)).toHaveLength(1);
+    expect(Date.now() - started).toBeLessThan(500);
+  });
   it('keeps codes whole', () => {
     expect(searchTerms('RC-2026-000123 B-2026-000004 REIM-2026-000045')).toEqual(['RC-2026-000123', 'B-2026-000004', 'REIM-2026-000045']);
   });
