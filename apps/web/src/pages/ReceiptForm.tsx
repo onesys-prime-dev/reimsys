@@ -1,17 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { BatchSelect } from '../components/BatchSelect';
+import { DraftList } from '../components/DraftList';
 import { FieldGuide } from '../components/FieldGuide';
 import { TinInput } from '../components/TinInput';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { fmtCutoff, FIX_STEPS, issueLabel, resolveFixStep, type FixStep, CLASSIFICATIONS, CLASSIFICATION_LABEL, classificationText, DEFAULT_COMPANY, DEFAULT_SETTINGS, TRANSACTION_LABEL, VAT_LABEL, makeReceiptSchema, peso, receiptProblems, receiptWarnings, taxImpact, vatChecks, type FormCheck, type AppSettings, type Company } from '@reimsys/shared';
 import { useAuth } from '../auth';
-import { api, errMsg, fmtDateTime, money as pesoMoney, todayIso } from '../api';
+import { ApiError, api, errMsg, fmtDateTime, todayIso } from '../api';
 import type { ReceiptDetail } from '../types';
 import { FilePreview } from '../components/FilePreview';
 import { LiveScanner } from '../components/LiveScanner';
 import { ScanDialog } from '../components/ScanDialog';
 import { pageToFile } from '../scanPage';
-import { Field, Icon, useToast } from '../ui';
+import { Field, Icon, isGone, LoadProblem, useToast } from '../ui';
 import { useFormDraft } from '../useFormDraft';
 
 /** Back to the top of the screen. On a computer the area beside the menu scrolls, not the browser window. */
@@ -34,21 +36,27 @@ interface FormState {
   withheld: '' | 'yes' | 'no'; whtRate: string; whtAmount: string;
   description: string;
   chargeLocationId: string;
-  /** The batch picked here: '' = left as the receipt has it, 'none' = No batch, otherwise the batch's id. */
+  /** The reimbursement code (batch) picked here: '' = left as the receipt has it, 'none' = New (no batch), 'pick' = Existing with none chosen yet, otherwise the batch's id. */
   batch: string;
+  /** Sent when a new form is first saved, so sending it again never makes a second receipt. Kept with the unfinished form. */
+  sendKey: string;
 }
+/** 32 random hex digits. (crypto.randomUUID is missing on a page opened over plain http.) */
+const newSendKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 const EMPTY: FormState = {
   bir: '', underCo: '', seenCompany: false, seenTin: false, seenAddress: false, spendReason: '', classification: '', classificationOther: '', date: todayIso(), invoiceNo: '', payee: '', vendorAddress: '', vendorTin: '', amount: '',
   type: '', vatType: '', vatable: '', vat: '', vatExempt: '', discount: '', withheld: '', whtRate: '', whtAmount: '', description: '',
-  chargeLocationId: '', batch: '',
+  chargeLocationId: '', batch: '', sendKey: '',
 };
 
-type StepId = 'bir' | 'underco' | 'company' | 'invoice' | 'vat' | 'wht' | 'spend' | 'evidence';
+type StepId = 'code' | 'bir' | 'underco' | 'company' | 'invoice' | 'vat' | 'wht' | 'spend' | 'evidence';
 const STEP_TITLE: Record<StepId, string> = {
-  bir: 'Reimbursement details', underco: 'BIR-registered invoice', company: 'Company check', invoice: 'Invoice details', vat: 'VAT details', wht: 'Tax withheld', spend: 'Reason for spending', evidence: 'Proof and review',
+  code: 'Reimbursement code', bir: 'Reimbursement details',underco: 'BIR-registered invoice', company: 'Company check', invoice: 'Invoice details', vat: 'VAT details', wht: 'Tax withheld', spend: 'Reason for spending', evidence: 'Proof and review',
 };
+/** A shorter name for the progress bar, where the full one would be cut to the same words as the next step's. */
+const STEP_SHORT: Partial<Record<StepId, string>> = { code: 'Batch code' };
 const STEP_FIELDS: Record<StepId, string[]> = {
-  bir: ['birInvoice'], underco: ['invoiceUnderCompany'], company: ['seenCompany', 'seenTin', 'seenAddress'], spend: ['reasonForSpending', 'classification', 'classificationOther', 'chargeLocationId'],
+  code: ['batch'], bir: ['birInvoice'], underco: ['invoiceUnderCompany'], company: ['seenCompany', 'seenTin', 'seenAddress'], spend: ['reasonForSpending', 'classification', 'classificationOther', 'chargeLocationId'],
   invoice: ['receiptDate', 'invoiceNo', 'payee', 'vendorAddress', 'vendorTin', 'amount', 'transactionType'],
   vat: ['vatType', 'vatableAmount', 'vatAmount', 'vatExemptAmount', 'discountAmount', 'withheld'], wht: ['whtRate', 'whtAmount'], evidence: ['description'],
 };
@@ -71,15 +79,15 @@ const fromReceipt = (r: ReceiptDetail): FormState => {
     chargeLocationId: x.chargeLocation ? String(x.chargeLocation.id) : '',
    
     withheld: yn(x.withheld), whtRate: n(x.whtRate), whtAmount: n(x.whtAmount), description: r.description ?? '',
-    batch: '',
+    batch: '', sendKey: '',
   };
 };
 
-function Choice<T extends string>({ value, onChange, options, name }: { value: T | ''; onChange: (v: T) => void; options: { value: T; label: string; sub?: string }[]; name: string }) {
+function Choice<T extends string>({ value, onChange, options, name }: { value: T | ''; onChange: (v: T) => void; options: { value: T; label: string; sub?: string; disabled?: boolean }[]; name: string }) {
   return (
     <div className="choices" role="radiogroup" aria-label={name}>
       {options.map((o) => (
-        <button type="button" key={o.value} role="radio" aria-checked={value === o.value} className={`choice ${value === o.value ? 'on' : ''}`} onClick={() => onChange(o.value)}>
+        <button type="button" key={o.value} role="radio" aria-checked={value === o.value} disabled={o.disabled} className={`choice ${value === o.value ? 'on' : ''}`} onClick={() => onChange(o.value)}>
           <span className="dot" aria-hidden="true" /><span><b>{o.label}</b>{o.sub && <small>{o.sub}</small>}</span>
         </button>
       ))}
@@ -140,7 +148,11 @@ export function ReceiptFormPage() {
   const MAX_FILES = rules.evidenceMaxFiles;
   const MAX_BYTES = rules.evidenceMaxMb * 1_048_576;
   const charges = useQuery({ queryKey: ['charge-locations'], queryFn: () => api<{ locations: { id: number; name: string }[] }>('/charge-locations') });
-  const existing = useQuery({ queryKey: ['receipt', id], enabled: id !== null, queryFn: () => api<{ receipt: ReceiptDetail }>(`/receipts/${id}`) });
+  const existing = useQuery({
+    queryKey: ['receipt', id], enabled: id !== null, queryFn: () => api<{ receipt: ReceiptDetail }>(`/receipts/${id}`),
+    // After a passing failure (no connection, the server restarting), ask again.
+    refetchInterval: (query) => (query.state.status === 'error' && !isGone(query.state.error) ? 5000 : false),
+  });
   const rec = existing.data?.receipt;
   // The batch Accounting will process this receipt with. A draft keeps the choice and joins when it is submitted.
   const { can } = useAuth();
@@ -148,16 +160,25 @@ export function ReceiptFormPage() {
   const batchChoices = useQuery({ queryKey: ['batch-choices'], enabled: encodes, queryFn: () => api<{ batches: { id: number; code: string; name: string | null; cutoffAt: string | null; timeZone: string }[] }>('/receipts/batch-choices') });
   const choosable = batchChoices.data?.batches ?? [];
   const batchNow = rec ? String(rec.wantBatch?.id ?? rec.batch?.id ?? '') : '';
-  const batchValue = f.batch === '' ? batchNow : f.batch === 'none' ? '' : f.batch;
+  const batchValue = f.batch === '' ? batchNow : f.batch === 'none' || f.batch === 'pick' ? '' : f.batch;
+  /** "New" is no batch yet; "Existing" is one of the open batches, chosen or still to be chosen. */
+  const batchMode: 'new' | 'existing' = batchValue || f.batch === 'pick' ? 'existing' : 'new';
   // In a batch that is closed or cut off: only Accounting can move it now.
   const stuckIn = rec?.batch && batchChoices.data && !choosable.some((b) => b.id === rec.batch!.id) ? rec.batch : null;
   const wantGone = rec?.wantBatch && batchChoices.data && !choosable.some((b) => b.id === rec.wantBatch!.id) ? rec.wantBatch : null;
   // A batch picked on this form (perhaps before a refresh) that has since closed or been cut off.
-  const pickGone = !!batchChoices.data && f.batch !== '' && f.batch !== 'none' && f.batch !== String(wantGone?.id ?? '') && !choosable.some((b) => String(b.id) === f.batch);
+  const pickGone = !!batchChoices.data && !!batchValue && batchValue !== String(wantGone?.id ?? '') && !choosable.some((b) => String(b.id) === batchValue);
+  /** What is wrong with the reimbursement code, judged against the batches that are open in `list`. Null when it can go on. */
+  const batchProblem = (list: { id: number }[] | undefined) => {
+    if (!encodes || (rec?.batch && list && !list.some((b) => b.id === rec.batch!.id))) return null;
+    if (batchMode === 'new') return null;
+    if (!batchValue) return 'Choose a batch, or choose New.';
+    return list && !list.some((b) => String(b.id) === batchValue) ? 'That batch has closed. Choose another, or choose New.' : null;
+  };
   // The batch as the review at the end states it.
   const batchName = (b: { code: string; name?: string | null }) => `${b.code}${b.name ? ` · ${b.name}` : ''}`;
   const picked = choosable.find((b) => String(b.id) === batchValue) ?? [rec?.wantBatch, rec?.batch].find((b) => b && String(b.id) === batchValue);
-  const batchReview = stuckIn ? batchName(stuckIn) : !batchValue ? 'No batch' : pickGone ? 'The batch you chose has closed: choose another' : !picked ? '-' : wantGone && String(wantGone.id) === batchValue ? `${wantGone.code} (closed now: choose another)` : batchName(picked);
+  const batchReview = stuckIn ? batchName(stuckIn) : batchMode === 'new' ? 'New (no batch yet)' : !batchValue ? 'Existing, none chosen yet' : pickGone ? 'The batch you chose has closed: choose another' : !picked ? '-' : wantGone && String(wantGone.id) === batchValue ? `${wantGone.code} (closed now: choose another)` : batchName(picked);
 
   const untouched = useMemo(() => (rec ? fromReceipt(rec) : EMPTY), [rec]);
   // What is typed is saved on the server as it goes, even half filled, so a wrong exit loses nothing.
@@ -191,24 +212,35 @@ export function ReceiptFormPage() {
     return () => { alive = false; };
   }, [rec?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The unfinished form named in the address could not be read just now: it is asked for again, and the address keeps its number.
+  const [draftTrouble, setDraftTrouble] = useState<unknown>(null);
+  const [draftTry, setDraftTry] = useState(0);
+  const retryDraft = () => setDraftTry((n) => n + 1);
+  useEffect(() => {
+    if (!draftTrouble) return;
+    const t = window.setTimeout(retryDraft, 5000);
+    return () => window.clearTimeout(t);
+  }, [draftTrouble]);
   // A new form: open the unfinished one named in the address, or start fresh when "New receipt" is pressed while one is open.
   useEffect(() => {
     if (id !== null) return;
     if (!draftParam) {
-      if (shown.current !== null) { shown.current = null; sync.adopt(null, EMPTY, 0); setF(EMPTY); setStepIx(0); setErrors({}); setRestoredAt(null); setReady(true); }
+      if (shown.current !== null || draftTrouble) { shown.current = null; setDraftTrouble(null); sync.adopt(null, EMPTY, 0); setF(EMPTY); setStepIx(0); setErrors({}); setRestoredAt(null); setReady(true); }
       return;
     }
     if (shown.current === draftParam) return;
     shown.current = draftParam;
     setReady(false);
+    setDraftTrouble(null);
     api<{ draft: DraftFull }>(`/form-drafts/${draftParam}`).then((d) => {
       const s = { ...EMPTY, ...d.draft.data };
       setF(s); setStepIx(d.draft.step); sync.adopt(d.draft.id, s, d.draft.step); setRestoredAt(Date.parse(d.draft.updatedAt)); setReady(true);
-    }).catch(() => {
+    }).catch((err) => {
+      if (!isGone(err)) { shown.current = null; setDraftTrouble(err); return; }
       toast('That unfinished form was not found. It may have been finished or discarded.', 'bad');
       shown.current = null; setParams({}, { replace: true }); setReady(true);
     });
-  }, [draftParam, id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [draftParam, id, draftTry]); // eslint-disable-line react-hooks/exhaustive-deps
   // The first save of a new form gives it a number, which goes into the address so a refresh opens the same form.
   useEffect(() => {
     if (id !== null || !ready) return;
@@ -223,6 +255,17 @@ export function ReceiptFormPage() {
     qc.invalidateQueries({ queryKey: ['form-drafts'] });
   };
   const discardOther = async (draftId: number) => { await api(`/form-drafts/${draftId}`, { method: 'DELETE' }).catch(() => undefined); qc.invalidateQueries({ queryKey: ['form-drafts'] }); };
+  const unfinished = drafts.data?.drafts.filter((d) => d.receiptId === null) ?? [];
+  /** A photo upload was sent and not answered, so some of it may already be on the receipt. */
+  const unanswered = useRef(false);
+  /** The unfinished copy of a form that has since become a receipt, still to be removed (the server may not be answering yet). */
+  const leftover = useRef<number | null>(null);
+  const dropLeftover = async () => {
+    const draftId = leftover.current;
+    if (draftId === null) return;
+    try { await api(`/form-drafts/${draftId}`, { method: 'DELETE' }); leftover.current = null; qc.invalidateQueries({ queryKey: ['form-drafts'] }); } catch { /* tried again when the receipt next loads, or on the next save */ }
+  };
+  useEffect(() => { if (existing.isSuccess) void dropLeftover(); }, [existing.isSuccess, existing.dataUpdatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const set = <K extends keyof FormState>(k: K, v: FormState[K], ...errKeys: string[]) => {
     setF((p) => ({ ...p, [k]: v }));
@@ -231,7 +274,8 @@ export function ReceiptFormPage() {
 
   // The steps follow the client's form, and skip whatever the answers make unnecessary.
   const steps = useMemo<StepId[]>(() => {
-    const s: StepId[] = ['bir'];
+    // The client's form asks for the reimbursement code first, on its own page.
+    const s: StepId[] = encodes ? ['code', 'bir'] : ['bir'];
     if (f.bir === 'yes') { s.push('underco'); if (f.underCo === 'yes') s.push('company'); }
     s.push('invoice');
     const taxWithheld = f.bir === 'yes' && rules.askWithholding && f.withheld === 'yes';
@@ -240,7 +284,7 @@ export function ReceiptFormPage() {
     s.push('spend');
     s.push('evidence');
     return s;
-  }, [f.bir, f.underCo, f.withheld, rules.askWithholding]);
+  }, [encodes, f.bir, f.underCo, f.withheld, rules.askWithholding]);
   const step = steps[Math.min(stepIx, steps.length - 1)]!;
 
   // "Fix" in the returned-receipt box opens the form on the step to fix. Done once, after the saved answers are in (the steps depend on them).
@@ -287,6 +331,8 @@ export function ReceiptFormPage() {
   function next() {
     const { errs } = validate();
     const mine = Object.fromEntries(Object.entries(errs).filter(([k]) => STEP_FIELDS[step].includes(k) && step !== 'evidence'));
+    const wrongBatch = step === 'code' ? batchProblem(batchChoices.data?.batches) : null;
+    if (wrongBatch) mine.batch = wrongBatch;
     setErrors((e) => ({ ...e, ...mine }));
     // Tax withheld = Yes is strict: amounts on this page that do not match stop the person here.
     const stop = checks.some((c) => c.level === 'error' && STEP_FIELDS[step].includes(c.field));
@@ -327,49 +373,106 @@ export function ReceiptFormPage() {
       return;
     }
     if (andSubmit && !total) errs.evidence = 'Add at least one photo or PDF of the receipt.';
+    setBusy(true);
+    // Before submitting, or saving a newly picked batch, the open batches are read again: one may have closed while the form was filled in.
+    let open = batchChoices.data?.batches;
+    if (encodes && batchValue && (andSubmit || f.batch !== '')) open = (await batchChoices.refetch()).data?.batches ?? open;
+    const wrongBatch = andSubmit || f.batch !== '' ? batchProblem(open) : null;
+    if (wrongBatch) errs.batch = wrongBatch;
     setErrors(errs);
     if (Object.keys(errs).length || !parsed.success) {
       // Take the person to the first step that has a problem.
       const bad = steps.findIndex((s) => STEP_FIELDS[s].some((k) => errs[k]) || (s === 'evidence' && errs.evidence));
       if (bad >= 0) setStepIx(bad);
+      if (wrongBatch) toast(`Nothing was ${andSubmit ? 'submitted' : 'saved'}. ${wrongBatch}`, 'bad');
       window.setTimeout(() => document.querySelector('.err')?.scrollIntoView({ block: 'center' }), 50);
+      setBusy(false);
       return;
     }
-    setBusy(true);
-    try {
-      let current = rec;
-      if (id) current = (await api<{ receipt: ReceiptDetail }>(`/receipts/${id}`, { method: 'PATCH', body: parsed.data })).receipt;
-      else current = (await api<{ receipt: ReceiptDetail }>('/receipts', { method: 'POST', body: parsed.data })).receipt;
-      if (queued.length) {
-        const form = new FormData();
-        queued.forEach((x) => form.append('files', x, x.name));
-        const up = await api<{ receipt: ReceiptDetail; warnings: string[] }>(`/receipts/${current!.id}/evidence`, { method: 'POST', form });
-        current = up.receipt;
-        up.warnings.forEach((w) => toast(w));
-      }
-      // The chosen batch is saved before submitting, so a draft joins it as it is sent.
-      if (f.batch !== '' && !stuckIn && batchValue !== batchNow) {
-        try { current = (await api<{ receipt: ReceiptDetail }>(`/receipts/${current!.id}/batch`, { method: 'PUT', body: { batchId: batchValue ? Number(batchValue) : null } })).receipt; }
-        catch (err) { toast(`The batch was not changed: ${errMsg(err)}`, 'bad'); }
-      }
-      if (andSubmit) current = (await api<{ receipt: ReceiptDetail }>(`/receipts/${current!.id}/submit`, { method: 'POST', body: { version: current!.version } })).receipt;
-      setDone(true); await sync.discard(); qc.invalidateQueries({ queryKey: ['form-drafts'] });
-      toast(andSubmit ? (current!.batch ? `Submitted into batch ${current!.batch.code}. Checkers have been notified.` : 'Submitted. Checkers have been notified.') : 'Draft saved.');
+    let made: number | null = null; // a receipt this press created, before something after it failed
+    let batchRefused = false;
+    let current = rec; // the receipt as the server last answered
+    /** The receipt is where it should be: the unfinished copy goes, and its page opens. */
+    const finished = async (receipt: ReceiptDetail, message: string) => {
+      setDone(true); await sync.discard(); await dropLeftover(); qc.invalidateQueries({ queryKey: ['form-drafts'] });
+      toast(message);
       qc.invalidateQueries({ queryKey: ['batch-choices'] });
       qc.invalidateQueries({ queryKey: ['receipts'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
-      qc.setQueryData(['receipt', current!.id], { receipt: current });
-      nav(`/receipts/${current!.id}`);
+      qc.setQueryData(['receipt', receipt.id], { receipt });
+      nav(`/receipts/${receipt.id}`);
+    };
+    const submitted = (receipt: ReceiptDetail) => (receipt.batch ? `Submitted into batch ${receipt.batch.code}. Checkers have been notified.` : 'Submitted. Checkers have been notified.');
+    try {
+      if (id) current = (await api<{ receipt: ReceiptDetail }>(`/receipts/${id}`, { method: 'PATCH', body: parsed.data })).receipt;
+      else {
+        const requestKey = f.sendKey || newSendKey();
+        if (!f.sendKey) setF((p) => ({ ...p, sendKey: requestKey }));
+        const first = await api<{ receipt: ReceiptDetail; again?: boolean }>('/receipts', { method: 'POST', body: { ...parsed.data, requestKey } });
+        current = first.receipt; made = current.id;
+        // Made by an earlier try whose answer never came: the answers as they are now go into it.
+        if (first.again) current = (await api<{ receipt: ReceiptDetail }>(`/receipts/${made}`, { method: 'PATCH', body: parsed.data })).receipt;
+      }
+      if (queued.length) {
+        const form = new FormData();
+        // After a try whose answer never came, a photo may be there already: the server then leaves it, and does not refuse it.
+        if (unanswered.current) form.append('again', '1');
+        queued.forEach((x) => form.append('files', x, x.name));
+        unanswered.current = true;
+        const up = await api<{ receipt: ReceiptDetail; warnings: string[] }>(`/receipts/${current!.id}/evidence`, { method: 'POST', form });
+        unanswered.current = false;
+        current = up.receipt;
+        up.warnings.forEach((w) => toast(w));
+        // They are on the receipt now: pressing again after a later failure must not send them twice.
+        setQueued([]);
+        qc.setQueryData(['receipt', current.id], { receipt: current });
+      }
+      // The chosen batch is saved before submitting, so a draft joins it as it is sent. If it is refused, nothing is submitted.
+      const stuck = !!rec?.batch && !!open && !open.some((b) => b.id === rec.batch!.id);
+      if (f.batch !== '' && !stuck && batchValue !== batchNow) {
+        try { current = (await api<{ receipt: ReceiptDetail }>(`/receipts/${current!.id}/batch`, { method: 'PUT', body: { batchId: batchValue ? Number(batchValue) : null } })).receipt; }
+        catch (err) { batchRefused = true; throw err; }
+      }
+      if (andSubmit) current = (await api<{ receipt: ReceiptDetail }>(`/receipts/${current!.id}/submit`, { method: 'POST', body: { version: current!.version } })).receipt;
+      await finished(current!, andSubmit ? submitted(current!) : 'Draft saved.');
     } catch (e) {
-      toast(errMsg(e), 'bad');
+      // A submit can go through although its answer never arrived (or a try before this one did). Ask the server before calling it a failure.
+      const rid = id ?? made;
+      if (rid !== null && e instanceof ApiError && (e.status === 0 || e.status >= 500 || e.code === 'INVALID_STATE')) {
+        const now = await api<{ receipt: ReceiptDetail }>(`/receipts/${rid}`).catch(() => null);
+        if (now && !now.receipt.canEdit) { await finished(now.receipt, now.receipt.status === 'submitted' ? submitted(now.receipt) : 'This receipt was already sent.'); return; }
+      }
+      const aboutBatch = batchRefused || (e instanceof ApiError && (e.code === 'BATCH_NOT_OPEN' || e.code === 'BATCH_FULL'));
+      toast(made !== null ? `${errMsg(e)} Your receipt is saved. Press the button again once this is sorted out.` : errMsg(e), 'bad');
+      if (aboutBatch) {
+        // Stop and ask: back to the first step, where the reimbursement code is chosen.
+        setErrors((x) => ({ ...x, batch: errMsg(e) }));
+        setStepIx(0);
+        toTop();
+        qc.invalidateQueries({ queryKey: ['batch-choices'] });
+      }
       // The record may exist already (created before the upload failed), so reload it.
       qc.invalidateQueries({ queryKey: ['receipts'] });
+      if (made !== null) {
+        // The form carries on as an edit of that receipt, so pressing again updates it instead of making another. Photos not yet sent stay here.
+        // What the server answered is shown at once, so the form stays usable even if it has stopped answering.
+        setReady(false);
+        setRestoredAt(null);
+        if (current) qc.setQueryData(['receipt', made], { receipt: current });
+        leftover.current = sync.draftId;
+        void sync.discard();
+        qc.invalidateQueries({ queryKey: ['form-drafts'] });
+        nav(`/receipts/${made}/edit`, { replace: true });
+      }
     } finally {
       setBusy(false);
     }
   }
 
-  if (id && existing.isError) return <div className="empty"><b>Receipt not found</b></div>;
+  // "Not found" only when the server says so. A form already filled in stays when reading the receipt again fails.
+  if (id && existing.isError && isGone(existing.error)) return <div className="empty"><b>Receipt not found</b></div>;
+  if (id && existing.isError && !rec) return <LoadProblem what="This receipt" error={existing.error} onRetry={() => void existing.refetch()} />;
+  if (draftParam && draftTrouble) return <LoadProblem what="Your unfinished form" error={draftTrouble} onRetry={retryDraft} />;
   // Also an unfinished form being opened: nothing shows until its answers are in, so no empty first step flashes and nothing typed early is overwritten.
   if ((id || draftParam) && !ready && !(rec && !rec.canEdit)) return <div className="empty">Loading…</div>;
   if (id && rec && !rec.canEdit) return <div className="empty"><b>This receipt can no longer be edited</b><Link to={`/receipts/${id}`} style={{ color: 'var(--accent)' }}>Open it</Link></div>;
@@ -387,36 +490,52 @@ export function ReceiptFormPage() {
         <div className="callout ok" role="status" data-testid="draft-restored"><Icon name="info" /><div><b>Continuing your unfinished form</b><span>Last saved {fmtDateTime(new Date(restoredAt).toISOString())}. A photo or PDF that was not saved has to be added again.</span>
           <button type="button" className="btn sm ghost" style={{ marginTop: 6 }} onClick={() => void startOver()}>Start over</button></div></div>
       )}
-      {id === null && !sync.draftId && ready && JSON.stringify(f) === JSON.stringify(EMPTY) && (drafts.data?.drafts.filter((d) => d.receiptId === null).length ?? 0) > 0 && (
-        <section className="card" data-testid="draft-list" style={{ marginBottom: 14 }}>
-          <div className="card-b">
-            <b>Unfinished forms</b>
-            <p className="muted" style={{ margin: '2px 0 8px', fontSize: '.85rem' }}>These were saved as you typed. Continue one, or start a new form below.</p>
-            {drafts.data!.drafts.filter((d) => d.receiptId === null).map((d) => (
-              <div key={d.id} className="rv" style={{ alignItems: 'center' }}>
-                <span>{d.vendor ?? 'No vendor yet'}{d.amount !== null ? ` · ${pesoMoney(d.amount)}` : ''}<small className="muted" style={{ display: 'block' }}>Saved {fmtDateTime(d.updatedAt)}</small></span>
-                <b style={{ display: 'flex', gap: 6 }}>
-                  <Link className="btn sm" to={`/receipts/new?draft=${d.id}`}>Continue</Link>
-                  <button type="button" className="btn sm ghost" aria-label={`Discard the unfinished form from ${fmtDateTime(d.updatedAt)}`} onClick={() => void discardOther(d.id)}>Discard</button>
-                </b>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+      {id === null && !sync.draftId && ready && JSON.stringify(f) === JSON.stringify(EMPTY) && unfinished.length > 0 && <DraftList testId="draft-list" title={`Unfinished forms (${unfinished.length})`} note="These were saved as you typed. Continue one, or start a new form below." drafts={unfinished} onDiscard={(d) => void discardOther(d)} />}
       {rec?.status === 'returned' && (rec.lastNote || rec.returnIssues.length > 0) && (
         <div className="callout warn"><Icon name="undo" /><div><b>Returned for correction</b>{rec.returnIssues.filter((c) => c !== 'other').length > 0 && <span style={{ display: 'block' }}>{rec.returnIssues.filter((c) => c !== 'other').map(issueLabel).join(' · ')}</span>}{rec.lastNote && <span style={{ display: 'block' }}>{rec.lastNote}</span>}</div></div>
       )}
 
       <ol className="steps" aria-label="Progress">
         {steps.map((s, i) => (
-          <li key={s} className={i === stepIx ? 'on' : i < stepIx ? 'done' : ''} aria-current={i === stepIx ? 'step' : undefined}><span>{i < stepIx ? '✓' : i + 1}</span><em>{STEP_TITLE[s]}</em></li>
+          <li key={s} className={i === stepIx ? 'on' : i < stepIx ? 'done' : ''} aria-current={i === stepIx ? 'step' : undefined}><span>{i < stepIx ? '✓' : i + 1}</span><em>{STEP_SHORT[s] ?? STEP_TITLE[s]}</em></li>
         ))}
       </ol>
 
       <section className="card">
         <form className="card-b" noValidate onSubmit={(ev) => { ev.preventDefault(); if (last) void save(false); else next(); }}>
           <h2 className="steph">{STEP_TITLE[step]}</h2>
+
+          {step === 'code' && (
+            <div className="form">
+              {/* The reimbursement code of the client's form is the batch here. */}
+              {stuckIn ? (
+                <div className="full">
+                  <div className="q">Reimbursement code (batch)</div>
+                  <span className="muted" data-testid="batch-stuck">In batch {batchName(stuckIn)}, which is closed or already cut off. Ask Accounting if it should move.</span>
+                </div>
+              ) : (
+                <div className="full" data-testid="batch-question">
+                  <div className="q">Reimbursement code (batch)</div>
+                  <Choice name="Reimbursement code" value={batchMode} onChange={(v) => { if (v !== batchMode) set('batch', v === 'new' ? (batchNow ? 'none' : '') : batchNow ? '' : 'pick', 'batch'); }} options={[
+                    { value: 'new', label: 'New', sub: 'No batch yet. Accounting can add it to one later' },
+                    { value: 'existing', label: 'Existing', sub: !batchChoices.data ? 'Loading the open batches…' : choosable.length ? 'Add it to an open batch' : 'There is no open batch right now', disabled: batchMode !== 'existing' && !choosable.length },
+                  ]} />
+                  {batchMode === 'existing' && (
+                    <div style={{ marginTop: 8 }}>
+                      <BatchSelect value={batchValue} disabled={!batchChoices.data} onChange={(v) => set('batch', v === batchNow ? '' : v, 'batch')} options={[
+                        ...choosable.map((b) => ({ value: String(b.id), label: batchName(b), sub: b.cutoffAt ? `Cutoff ${fmtCutoff(b.cutoffAt, b.timeZone)}` : undefined })),
+                        ...(wantGone ? [{ value: String(wantGone.id), label: `${wantGone.code} (closed now: choose another)`, disabled: true }] : []),
+                        ...(pickGone ? [{ value: batchValue, label: 'The batch you chose has closed: choose another', disabled: true }] : []),
+                      ]} />
+                    </div>
+                  )}
+                  {batchMode === 'existing' && batchValue && !pickGone && !(wantGone && String(wantGone.id) === batchValue) && <small className="muted" style={{ display: 'block', marginTop: 4 }}>{rec && rec.status !== 'draft' ? 'It moves to this batch when you save.' : 'It joins the batch when you submit.'}</small>}
+                  {batchMode === 'new' && rec?.batch && <small className="muted" style={{ display: 'block', marginTop: 4 }}>It leaves batch {rec.batch.code} when you save.</small>}
+                  {e.batch && <span className="err">{e.batch}</span>}
+                </div>
+              )}
+            </div>
+          )}
 
           {step === 'bir' && (
             <div className="form">
@@ -525,21 +644,6 @@ export function ReceiptFormPage() {
                   {rec?.form.chargeLocation && !(charges.data?.locations ?? []).some((c) => c.id === rec.form.chargeLocation!.id) && <option value={rec.form.chargeLocation.id}>{rec.form.chargeLocation.name}</option>}
                 </select>
               </Field>
-              {!encodes ? null : stuckIn ? (
-                <Field label="Batch" className="full">
-                  <span className="muted" data-testid="batch-stuck">In batch {stuckIn.code}{stuckIn.name ? ` · ${stuckIn.name}` : ''}, which is closed or already cut off. Ask Accounting if it should move.</span>
-                </Field>
-              ) : (
-                <Field label="Batch" hint="Optional" className="full">
-                  <select value={batchValue} disabled={!batchChoices.data} aria-label="Batch" onChange={(ev) => set('batch', ev.target.value === batchNow ? '' : ev.target.value || 'none')}>
-                    <option value="">No batch</option>
-                    {choosable.map((b) => <option key={b.id} value={b.id}>{b.code}{b.name ? ` · ${b.name}` : ''}{b.cutoffAt ? ` (cutoff ${fmtCutoff(b.cutoffAt, b.timeZone)})` : ''}</option>)}
-                    {wantGone && <option value={wantGone.id} disabled>{wantGone.code} (closed now: choose another)</option>}
-                    {pickGone && <option value={f.batch} disabled>The batch you chose has closed: choose another</option>}
-                  </select>
-                  <small className="muted">The batch Accounting will process it with.{batchValue ? (rec && rec.status !== 'draft' ? ' It moves there when you save.' : ' It joins the batch when you submit.') : ''}</small>
-                </Field>
-              )}
             </div>
           )}
 
@@ -589,7 +693,7 @@ export function ReceiptFormPage() {
                   {inv('Gross amount', money(f.amount))}
                   {f.bir === 'yes' && inv('VAT', `${f.vatType ? VAT_LABEL[f.vatType] : '-'} · vatable ${money(f.vatable)} · VAT ${money(f.vat)} · VAT-exempt ${money(f.vatExempt)} · discount ${money(f.discount)}`)}
                   {inv('Where to charge', (charges.data?.locations ?? []).find((c) => String(c.id) === f.chargeLocationId)?.name ?? rec?.form.chargeLocation?.name ?? '-')}
-                  {encodes && inv('Batch', batchReview)}
+                  {encodes && inv('Reimbursement code (batch)', batchReview)}
                   {impact?.computable && impact.difference > 0 && f.withheld !== '' && inv(f.withheld === 'no' ? 'Potential loss' : 'Potential savings', peso(impact.difference))}
                   {f.bir === 'yes' && rules.askWithholding && inv('Tax withheld', f.withheld === 'yes' ? `${f.whtRate || '-'}% · ${money(f.whtAmount)}` : f.withheld === 'no' ? 'None' : '-')}
                 </div>

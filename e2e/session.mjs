@@ -106,7 +106,8 @@ ok('and really extends the session', expiry(sid5) > before + 30 * 60_000);
 // walk away again and really let it run out
 console.log('  (sitting idle for 62 seconds…)');
 await sleep(62_000);
-setExpiry(sid5, 6);
+// Time enough for a busy computer to read the new end before the server reaches it: were the server first, the page would only know it was signed out.
+setExpiry(sid5, 20);
 await nudge();
 await p.waitForSelector('input[type=password]', { timeout: 60_000 });
 ok('when time runs out the person is taken to the sign-in page', true);

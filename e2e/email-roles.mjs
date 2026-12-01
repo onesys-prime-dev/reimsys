@@ -1,6 +1,6 @@
 // Every email-related function, as every kind of user: who may open or change it and who is refused. Needs the API (4000).
 // Usage: node e2e/email-roles.mjs
-import { call, login, loginAll } from './payment-helpers.mjs';
+import { B, call, login, loginAll } from './payment-helpers.mjs';
 
 const U = await loginAll();
 U.manager = await login('manager@example.com');
@@ -39,7 +39,7 @@ try {
     expect('change the times of the daily emails', await call(c, 'PUT', '/app-settings', { ...settings }));
     // what everyone may do
     ok('turn the daily summary on or off in their own profile', (await call(c, 'PATCH', '/me/preferences', { theme: 'light', dailyDigest: true, reservationReleased: true })).s === 200);
-    ok('ask for a password reset email', (await fetch('http://localhost:4000/api/auth/forgot', { method: 'POST', headers: { 'content-type': 'application/json', 'x-requested-with': 'reimsys', origin: 'http://localhost:4000' }, body: JSON.stringify({ email: `nobody${Date.now()}@example.com` }) })).status < 300);
+    ok('ask for a password reset email', (await fetch(B + '/auth/forgot', { method: 'POST', headers: { 'content-type': 'application/json', 'x-requested-with': 'reimsys', origin: new URL(B).origin },body: JSON.stringify({ email: `nobody${Date.now()}@example.com` }) })).status < 300);
   }
 
   console.log('\nOnly the Super Admin and Admin can edit the wording, and a bad template is refused');

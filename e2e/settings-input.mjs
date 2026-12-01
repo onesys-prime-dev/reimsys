@@ -4,6 +4,7 @@
 //     settings. It must say so and refuse to save. This script stands in for the older server by removing the newer settings from the answer.
 // Needs the API (4000) and web app (5173). Usage: node e2e/settings-input.mjs
 import { chromium } from 'playwright';
+import { pastCode } from './form-helpers.mjs';
 const WEB = process.env.WEB ?? 'http://localhost:5173';
 let failed = 0;
 const ok = (n, c, x = '') => { console.log(c ? '  ok  ' : '  FAIL', n, c ? '' : x); if (!c) failed++; };
@@ -43,7 +44,7 @@ console.log('Number boxes take digits only');
 }
 {
   const p = await login('ana.reyes@example.com');
-  await p.goto('/receipts/new'); await p.waitForSelector('.steps');
+  await p.goto('/receipts/new'); await pastCode(p);
   await p.getByRole('radio', { name: /^No/ }).first().click(); await p.click('button:has-text("Next")');
   const amount = p.getByLabel(/Amount paid to vendor/);
   await amount.click(); await amount.fill('');
@@ -62,7 +63,7 @@ console.log('\nA page newer than its server');
     if (req.method() === 'PUT') {
       sent.push(JSON.parse(req.postData() ?? '{}'));
       // answer like an older server would, without touching the real settings
-      const get = await (await p.request.get('http://localhost:4000/api/app-settings')).json();
+      const get = await (await p.request.get(`${WEB}/api/app-settings`)).json();
       return route.fulfill({ json: strip(get) });
     }
     const r = await route.fetch(); await route.fulfill({ response: r, json: strip(await r.json()) });

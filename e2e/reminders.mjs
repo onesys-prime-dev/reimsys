@@ -6,7 +6,7 @@ import { B, H, call, checker, loginAll, makeDraft } from './payment-helpers.mjs'
 const { ok, done } = checker();
 const U = await loginAll();
 const look = (c, r) => fetch(`${B}/receipts/${r.id}/evidence/${r.evidence[0].id}/file?mode=view`, { headers: H(c, false) });
-const sql = (q) => { const r = spawnSync(process.env.MYSQL ?? 'C:/xampp/mysql/bin/mysql.exe', ['-uroot', 'reimsys', '-e', q], { encoding: 'utf8' }); if (r.status !== 0) throw new Error(r.stderr); };
+const sql = (q) => { const r = spawnSync(process.env.MYSQL ?? 'C:/xampp/mysql/bin/mysql.exe', ['-uroot', 'reimsys', '-N', '-e', q], { encoding: 'utf8' }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
 const step = async (c, r, action, body = {}) => { const x = await call(c, 'POST', `/receipts/${r.id}/${action}`, { version: r.version, ...body }); if (x.s !== 200) throw new Error(`${action}: ${x.s}`); return x.d.receipt; };
 
 // One receipt at each waiting stage, plus one that has not waited long.
@@ -25,6 +25,7 @@ sql(`UPDATE receipt SET submittedAt = UTC_TIMESTAMP(3) - INTERVAL 6 DAY WHERE id
      UPDATE receipt SET decidedAt = UTC_TIMESTAMP(3) - INTERVAL 6 DAY WHERE id = ${waitPay.id};
      UPDATE receipt SET updatedAt = UTC_TIMESTAMP(3) - INTERVAL 6 DAY WHERE id = ${waitFix.id};`);
 
+const lastMail = Number(sql('SELECT COALESCE(MAX(id), 0) FROM emaillog'));
 const sent = await call(U.admin, 'POST', '/email-log/reminders-now', {});
 ok('an administrator can send the reminders now', sent.s === 200 && sent.d.sent > 0);
 
@@ -41,6 +42,6 @@ ok('the Med Ref is not reminded about stages that are not theirs', !ana.includes
 const anaNotes = (await call(U.ana, 'GET', '/notifications')).d.items.filter((n) => n.type === 'reminder');
 ok('the notice opens a receipt when clicked', anaNotes.some((n) => Number.isInteger(n.receiptId)));
 
-const mails = (await call(U.admin, 'GET', '/email-log')).d.items;
-ok('the reminder went out as an email too', mails.some((e) => e.template === 'reminder' && e.to === 'liza.santos@example.com'));
+// Looked up in the table: the log screen shows 25 at a time, and a development copy has more people to remind than that.
+ok('the reminder went out as an email too', Number(sql(`SELECT COUNT(*) FROM emaillog WHERE id > ${lastMail} AND template = 'reminder' AND toEmail = 'liza.santos@example.com'`)) === 1);
 done();

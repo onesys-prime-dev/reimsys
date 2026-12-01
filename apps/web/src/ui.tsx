@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { initials } from './api';
+import { ApiError, errMsg, initials } from './api';
 
 /* ---------- icons ---------- */
 const PATHS: Record<string, string> = {
@@ -110,6 +110,18 @@ export const Field = ({ label, hint, error, children, className = '', guide, req
 
 export const Empty = ({ title, children }: { title: string; children?: ReactNode }) => (
   <div className="empty"><b>{title}</b>{children}</div>
+);
+
+/** True when the server answered that the thing is not there (or is not this person's). Any other failure is passing trouble, worth trying again. */
+export const isGone = (e: unknown) => e instanceof ApiError && (e.status === 404 || e.status === 403);
+
+/** Something that exists but could not be read just now (no connection, the server restarting). It is never called missing. */
+export const LoadProblem = ({ what, error, onRetry }: { what: string; error: unknown; onRetry: () => void }) => (
+  <div className="empty" role="alert">
+    <b>{what} could not be loaded</b>
+    <p>{errMsg(error)} It will be tried again by itself.</p>
+    <button type="button" className="btn" onClick={onRetry}>Try again</button>
+  </div>
 );
 
 export const Switch = ({ checked, onChange, disabled, label }: { checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; label: string }) => (

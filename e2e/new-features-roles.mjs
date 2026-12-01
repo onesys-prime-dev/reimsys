@@ -2,6 +2,7 @@
 // Chrome: what each role finds, which batch controls each one sees, and what each one is refused.
 // Needs the API (4000) and the web app (5173) running, and the seed applied. Usage: node e2e/new-features-roles.mjs [screenshot-dir]
 import { chromium } from 'playwright';
+import { batchValue } from './batch-select.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -120,9 +121,9 @@ for (const r of ROLES) {
     await page.goto(`/receipts/${D.id}`);
     await page.waitForSelector('[data-testid=want-batch]');
     ok('Med Ref: her draft says which batch it joins', (await page.locator('[data-testid=want-batch]').innerText()).includes(BX.code));
-    await page.goto(`/receipts/${D.id}/edit?step=spend`);
-    await page.waitForSelector('select[aria-label=Batch]:not([disabled])');
-    ok('Med Ref: the form has the Batch field with her choice', (await page.locator('select[aria-label=Batch]').inputValue()) === String(BX.id));
+    await page.goto(`/receipts/${D.id}/edit`);
+    await page.waitForSelector('[data-testid=batch-select]:not([disabled])');
+    ok('Med Ref: the form asks the reimbursement code first, with her choice', (await batchValue(page)) === String(BX.id));
     ok('Med Ref: the batch menu is not in her navigation', (await page.locator('.side .nav >> text=Batches, .tabbar >> text=Batches').count()) === 0);
   }
   if (r.batches) {

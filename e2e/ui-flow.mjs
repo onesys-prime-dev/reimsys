@@ -1,7 +1,7 @@
 // Drives the real UI in Chrome through the main journey. Needs the API (4000) and web app (5173) running.
 // Usage: node e2e/ui-flow.mjs [screenshot-dir]
 import { chromium } from 'playwright';
-import { fillQuickForm, toLastStep } from './form-helpers.mjs';
+import { fillQuickForm, pastCode, toLastStep } from './form-helpers.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,9 +38,10 @@ console.log('Med Ref');
 const ana = await open('ana.reyes@example.com');
 await shot(ana.page, '1-medref-dashboard');
 await ana.page.click('text=New receipt >> nth=0');
-await ana.page.waitForSelector('form');
+await pastCode(ana.page);
 await ana.page.click('button:has-text("Next")');
 ok('validation shows errors without moving on', (await ana.page.locator('.err').count()) >= 1);
+await ana.page.getByRole('button', { name: 'Back', exact: true }).click();
 await fillQuickForm(ana.page, { payee, amount: '2480.75', description: 'UI flow test' });
 await ana.page.setInputFiles('input[type=file]', png);
 await shot(ana.page, '2-medref-form');

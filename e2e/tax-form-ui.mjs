@@ -2,7 +2,7 @@
 // Usage: node e2e/tax-form-ui.mjs
 import { chromium } from 'playwright';
 import fs from 'node:fs';
-import { completeLastPage, chooseCharge } from './form-helpers.mjs';
+import { completeLastPage, chooseCharge, pastCode } from './form-helpers.mjs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -21,7 +21,7 @@ const tin = (p) => p.getByLabel('Vendor Tax ID No. (TIN)');
 
 const wh = (p, v) => p.getByRole('radiogroup', { name: 'Tax withheld' }).getByRole('radio', { name: new RegExp('^' + v) }).click();
 async function toInvoice(p) {
-  await p.goto('/receipts/new'); await p.waitForSelector('.steps');
+  await p.goto('/receipts/new'); await pastCode(p);
   await radio(p, 'Yes'); await next(p);
   await radio(p, 'No'); await next(p); // not under the company
 }
