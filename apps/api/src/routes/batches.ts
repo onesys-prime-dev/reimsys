@@ -4,7 +4,7 @@ import rateLimit from 'express-rate-limit';
 import type { Prisma } from '@prisma/client';
 import { Prisma as P } from '@prisma/client';
 import {
-  BATCHABLE_STATUSES, BATCH_ACTION_PERMISSION, BATCH_MAX, CUTOFF_CLAIM_MS, EVIDENCE_MAX_BYTES, STATUS_LABEL,
+  cut, BATCHABLE_STATUSES, BATCH_ACTION_PERMISSION, BATCH_MAX, CUTOFF_CLAIM_MS, EVIDENCE_MAX_BYTES, STATUS_LABEL,
   batchActionSchema, batchAddSchema, batchCreateWithCutoffSchema, batchCutoffSchema, batchDoneText, batchLabel, batchListQuerySchema, batchPaySchema, batchUpdateSchema,
   canAddToBatch, canRemoveFromBatch, canUseCutoffRule, canViewBatches, cleanDeep, likeSafe, cutoffBatchName, cutoffRuleSchema, cutoffState, describeCutoffRule, fmtCutoff, isLateBatch, lateAddSchema,
   type BatchAction, type CutoffRule, type ReceiptStatus,
@@ -127,7 +127,7 @@ batchesRouter.get('/', async (req, res) => {
 
 /** Typing a code: B-2026-000004 opens that batch. */
 batchesRouter.get('/lookup', async (req, res) => {
-  const code = typeof req.query.code === 'string' ? req.query.code.trim().slice(0, 30) : '';
+  const code = typeof req.query.code === 'string' ? cut(req.query.code.trim(), 30) : '';
   if (!code) throw badRequest('Type a batch code.', 'NO_CODE');
   const b = await prisma.batch.findUnique({ where: { code: code.toUpperCase() }, select: { id: true } });
   if (!b) throw notFound(`No batch with the code ${code}.`);

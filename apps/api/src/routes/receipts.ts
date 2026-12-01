@@ -4,7 +4,7 @@ import rateLimit from 'express-rate-limit';
 import ExcelJS from 'exceljs';
 import type { Prisma } from '@prisma/client';
 import {
-  EVIDENCE_MAX_BYTES, EVIDENCE_MAX_FILES, TRANSITIONS, actionBodySchema, listQuerySchema, makeReceiptSchema, vatChecks, isCompleteTin,
+  cut, EVIDENCE_MAX_BYTES, EVIDENCE_MAX_FILES, TRANSITIONS, actionBodySchema, listQuerySchema, makeReceiptSchema, vatChecks, isCompleteTin,
   type ReceiptAction, type ReceiptStatus, canEditReceipt, transitionFor, bulkSchema, commentSchema,
   cleanFormData, VAT_LABEL, classificationText, issuesText, issuesFor, joinIssues, fixStepFor, RETURN_ISSUE_CODES, type ReturnIssueCode,
   batchChoiceSchema, canAddToBatch, isLateBatch,
@@ -237,7 +237,7 @@ receiptsRouter.post('/:id/evidence', requirePerm('receipt.create'), uploadLimite
     if (other) warnings.push(`"${f.originalname}" was also used on ${other.receipt.refNo}.`);
     const storedName = await saveFile(`evidence/${r.id}`, kind.ext, f.buffer);
     const row = await prisma.receiptEvidence.create({
-      data: { receiptId: r.id, fileName: f.originalname.slice(0, 200), storedName, mime: kind.mime, size: f.size, sha256: hash, uploadedById: req.auth!.user.id },
+      data: { receiptId: r.id, fileName: cut(f.originalname, 200), storedName, mime: kind.mime, size: f.size, sha256: hash, uploadedById: req.auth!.user.id },
     });
     created.push(row);
     await audit(req, { action: 'evidence.uploaded', entityType: 'receipt', entityId: r.id, summary: `uploaded evidence "${row.fileName}"` });
@@ -506,7 +506,7 @@ receiptsRouter.post('/:id/comments', commentLimiter, async (req, res) => {
   // Everyone who has touched this receipt hears about it, except the person who wrote it.
   const earlier = await prisma.comment.findMany({ where: { receiptId: r.id }, select: { authorId: true }, distinct: ['authorId'] });
   const people = [r.encoderId, r.checkedById, r.decidedById, ...earlier.map((x) => x.authorId)].filter((x): x is number => !!x && x !== me.id);
-  await notify({ userIds: people, type: 'receipt.commented', receiptId: r.id, text: `${me.name} commented on ${r.refNo}: ${body.slice(0, 120)}` });
+  await notify({ userIds: people, type: 'receipt.commented', receiptId: r.id, text: `${me.name} commented on ${r.refNo}: ${cut(body, 120)}` });
   res.status(201).json({ comment: { id: c.id, body: c.body, createdAt: c.createdAt, author: { id: me.id, name: me.name }, mine: true } });
 });
 

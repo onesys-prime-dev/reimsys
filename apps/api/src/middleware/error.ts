@@ -44,6 +44,11 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
   if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
     return void res.status(409).json({ error: { code: 'DUPLICATE', message: 'That value is already in use.' } });
   }
+  // A refusal made by a part underneath, such as a file of the web app that no longer exists after an update: keep its meaning.
+  if (typeof parsed?.status === 'number' && parsed.status >= 400 && parsed.status < 500) {
+    const gone = parsed.status === 404;
+    return void res.status(parsed.status).json({ error: { code: gone ? 'NOT_FOUND' : 'BAD_REQUEST', message: gone ? 'Not found.' : 'The request could not be read.' } });
+  }
   console.error(err);
   res.status(500).json({ error: { code: 'INTERNAL', message: 'Something went wrong. Please try again.' } });
 }

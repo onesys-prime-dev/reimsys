@@ -1,5 +1,5 @@
 import PDFDocument from 'pdfkit';
-import { classificationText } from '@reimsys/shared';
+import { cut, classificationText } from '@reimsys/shared';
 import { config } from '../config.js';
 import { prisma } from '../db.js';
 import { registerJob } from './jobs.js';
@@ -107,7 +107,7 @@ registerJob('document', async ({ receiptId }: { receiptId: number }) => {
     const filePath = await saveFile('documents', 'pdf', pdf);
     await prisma.reimbursementDocument.update({ where: { id: d.id }, data: { status: 'ready', filePath, generatedAt: new Date(), error: null } });
   } catch (err) {
-    await prisma.reimbursementDocument.update({ where: { id: d.id }, data: { status: 'failed', error: (err instanceof Error ? err.message : String(err)).slice(0, 300) } });
+    await prisma.reimbursementDocument.update({ where: { id: d.id }, data: { status: 'failed', error: cut(err instanceof Error ? err.message : String(err), 300) } });
     throw err;
   }
 });

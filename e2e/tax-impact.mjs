@@ -82,6 +82,8 @@ const mm = (await call(U.liza, 'GET', '/dashboard/tax-impact')).d;
 const em = mm.employeeMonths;
 check('management gets every listed employee month by month, newest month first', em.employees.length === mm.employees.length && em.months.length >= 1 && [...em.months].sort().reverse().join() === em.months.join(), JSON.stringify(em.months));
 const cellLoss = em.employees.reduce((n, e) => n + Object.values(e.cells).reduce((x, c) => x + c.potentialLoss, 0), 0);
+check('every month with a problem receipt lists at least one, for every person', mm.employees.every((e) => Object.entries(em.employees.find((x) => x.employeeId === e.employeeId).cells).every(([month, c]) => !c.incomplete || e.submissions.some((s) => s.date.startsWith(month)))));
+check('and lists no more than 50 for one month', mm.employees.every((e) => Object.values(e.submissions.reduce((n, s) => ((n[s.date.slice(0, 7)] = (n[s.date.slice(0, 7)] ?? 0) + 1), n), {})).every((n) => n <= 50)));
 check('the months add up to the whole-period loss', Math.abs(cellLoss - mm.employees.reduce((n, e) => n + e.potentialLoss, 0)) < 0.01, cellLoss + '');
 check('a Med Ref gets no month-by-month table of people', (await call(U.ana, 'GET', '/dashboard/tax-impact')).d.employeeMonths.employees.length === 0);
 check('the "only people who need attention" filter narrows the months too', (await call(U.liza, 'GET', '/dashboard/tax-impact?flagged=1')).d.employeeMonths.employees.length <= em.employees.length);

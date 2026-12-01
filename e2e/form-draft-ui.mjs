@@ -61,12 +61,14 @@ console.log('Typing and leaving at once');
 await p.getByLabel('Vendor complete address').fill('Mandaue City');
 await open('/receipts');   // leaves before the short wait is over
 await p.waitForTimeout(600);
+await p.getByTestId('unfinished-forms').waitFor({ timeout: 5000 }).catch(() => undefined);
 const afterLeave = (await server(p, 'GET', '/form-drafts/' + list1[0].id)).d.draft.data;
 ok('the last thing typed was kept', afterLeave.vendorAddress === 'Mandaue City', JSON.stringify(afterLeave));
 
 console.log('Finding it again from the lists');
 ok('the receipts page tells about the unfinished form', (await p.getByTestId('unfinished-forms').count()) === 1 && /Draft Corner/.test(await p.getByTestId('unfinished-forms').innerText()));
 await open('/receipts/new');
+await p.getByTestId('draft-list').waitFor({ timeout: 5000 }).catch(() => undefined);
 ok('a new form offers the unfinished one', (await p.getByTestId('draft-list').count()) === 1 && /Draft Corner/.test(await p.getByTestId('draft-list').innerText()));
 await p.getByRole('link', { name: 'Continue' }).click(); await p.waitForSelector('.steps');
 await p.waitForFunction(() => document.querySelector('.steph')?.textContent === 'Invoice details');
@@ -75,6 +77,7 @@ ok('Continue opens it with the address in it', (await p.getByLabel('Vendor compl
 console.log('From another device');
 const other = await signIn();
 await other.p.goto('/receipts/new'); await other.p.waitForSelector('.steps');
+await other.p.getByTestId('draft-list').waitFor({ timeout: 5000 }).catch(() => undefined);
 ok('the same person sees it on another browser', (await other.p.getByTestId('draft-list').count()) === 1);
 await other.p.getByRole('link', { name: 'Continue' }).click();
 await other.p.waitForFunction((v) => document.querySelector('input[value="' + v + '"]'), 'Draft Corner ' + stamp, { timeout: 8000 }).catch(() => undefined);

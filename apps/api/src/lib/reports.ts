@@ -3,7 +3,7 @@ import PDFDocument from 'pdfkit';
 import type { Prisma } from '@prisma/client';
 import { config } from '../config.js';
 import { prisma } from '../db.js';
-import { PAYMENT_FILTER_LABEL, TRANSACTION_LABEL, VAT_LABEL, batchLabel, type PaymentFilter } from '@reimsys/shared';
+import { cut, PAYMENT_FILTER_LABEL, TRANSACTION_LABEL, VAT_LABEL, batchLabel, type PaymentFilter } from '@reimsys/shared';
 import { dateOnly, typeLabel } from './receipts.js';
 import { registerJob } from './jobs.js';
 import { drawLogo } from './logo.js';
@@ -165,7 +165,7 @@ registerJob('report', async ({ reportId }: { reportId: number }) => {
     const snapshot = await saveFile('reports', 'json', Buffer.from(JSON.stringify({ rows, total, totals })));
     await prisma.liquidationReport.update({ where: { id: rep.id }, data: { status: 'ready', filePath, rowCount: rows.length, total, finishedAt: new Date(), error: null, filters: JSON.stringify({ ...JSON.parse(rep.filters), snapshot }) } });
   } catch (err) {
-    await prisma.liquidationReport.update({ where: { id: rep.id }, data: { status: 'failed', error: (err instanceof Error ? err.message : String(err)).slice(0, 300), finishedAt: new Date() } });
+    await prisma.liquidationReport.update({ where: { id: rep.id }, data: { status: 'failed', error: cut(err instanceof Error ? err.message : String(err), 300), finishedAt: new Date() } });
     throw err;
   }
 });

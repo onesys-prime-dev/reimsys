@@ -16,9 +16,34 @@ export const cleanText = (s: string): string => s.replace(ENDS, '');
 /** True when nothing a person could read is there. */
 export const isBlank = (s: string | null | undefined): boolean => ALL_BLANK.test(s ?? '');
 
+/** Half of an emoji (or another character that takes two units) on its own: the database cannot store it. */
+const LONE_HALF = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/** The text with any stray half character replaced by the "unknown character" sign. */
+export const wellFormed = (s: string): string => s.replace(LONE_HALF, '\uFFFD');
+
+/** The first `max` units of a text, never splitting an emoji in two: when the cut would fall inside one, it is left out whole. */
+export function cut(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const last = s.charCodeAt(max - 1);
+  return s.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
+}
+
+/** True when lists and objects sit inside each other more than `max` deep. A loop, so it cannot run out of room itself. */
+export function tooDeep(value: unknown, max: number): boolean {
+  const waiting: [unknown, number][] = [[value, 1]];
+  while (waiting.length) {
+    const [v, depth] = waiting.pop()!;
+    if (!v || typeof v !== 'object') continue;
+    if (depth > max) return true;
+    for (const child of Object.values(v)) waiting.push([child, depth + 1]);
+  }
+  return false;
+}
+
 /** Cleans every text inside a value that came from a request (objects, lists), leaving numbers, booleans and the named keys (such as passwords) alone. */
 export function cleanDeep<T>(value: T, skipKeys: readonly string[] = []): T {
-  if (typeof value === 'string') return cleanText(value) as unknown as T;
+  if (typeof value === 'string') return cleanText(wellFormed(value)) as unknown as T;
   if (Array.isArray(value)) return value.map((v) => cleanDeep(v, skipKeys)) as unknown as T;
   if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
     const out: Record<string, unknown> = {};

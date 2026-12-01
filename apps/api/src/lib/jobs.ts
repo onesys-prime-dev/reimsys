@@ -1,3 +1,4 @@
+import { cut } from '@reimsys/shared';
 import { prisma } from '../db.js';
 
 type Handler = (payload: any) => Promise<void>;
@@ -35,7 +36,7 @@ async function tick() {
         await prisma.job.update({ where: { id: next.id }, data: { status: 'done', finishedAt: new Date(), lastError: null } });
       } catch (err) {
         const attempts = next.attempts + 1;
-        const message = (err instanceof Error ? err.message : String(err)).slice(0, 300);
+        const message = cut(err instanceof Error ? err.message : String(err), 300);
         const waits = RETRY_SECONDS[next.type] ?? DEFAULT_RETRY;
         const final = attempts > waits.length;
         await prisma.job.update({

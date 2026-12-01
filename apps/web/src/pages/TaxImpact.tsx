@@ -215,7 +215,8 @@ function EmployeeModal({ e, months, onClose }: { e: Employee; months: Record<str
   const tag = (m: string) => (m === cur ? 'This month' : m === prev ? 'Last month' : '');
   const figs: Cell = month ? (months[month] ?? { receipts: 0, answeredNo: 0, incomplete: 0, potentialLoss: 0, potentialSavings: 0 }) : e;
   const pct = figs.receipts ? Math.round((figs.answeredNo / figs.receipts) * 100) : 0;
-  const subs = [...e.submissions].filter((r) => !month || r.date.startsWith(month)).sort((x, y) => y.potentialLoss - x.potentialLoss);
+  // The newest 50 of the month, or of the whole period (they arrive newest first), the largest loss on top.
+  const subs = e.submissions.filter((r) => !month || r.date.startsWith(month)).slice(0, 50).sort((x, y) => y.potentialLoss - x.potentialLoss);
   return (
     <Modal title={e.employee} onClose={onClose} className="wide ev-modal">
       <div className="ev-mh">
@@ -237,7 +238,7 @@ function EmployeeModal({ e, months, onClose }: { e: Employee; months: Record<str
           </select>
         </label>
       )}
-      <h3 style={{ margin: '16px 0 6px' }}>Receipts with a problem{month ? ` in ${monthLabel(month)}` : ''} <small className="muted">({subs.length}{!month && e.incomplete > subs.length ? ' shown' : ''})</small></h3>
+      <h3 style={{ margin: '16px 0 6px' }}>Receipts with a problem{month ? ` in ${monthLabel(month)}` : ''} <small className="muted" data-testid="ev-count">({figs.incomplete > subs.length ? `${subs.length} newest of ${figs.incomplete}` : subs.length})</small></h3>
       {subs.length ? (
         <div className="ev-list" data-testid="ev-receipts">
           {subs.map((r) => (
@@ -253,7 +254,7 @@ function EmployeeModal({ e, months, onClose }: { e: Employee; months: Record<str
             </Link>
           ))}
         </div>
-      ) : <p className="muted">None{month ? ' in this month' : ''}. Every receipt from this person is complete.</p>}
+      ) : <p className="muted" data-testid="ev-none">{month ? 'No receipt with a problem in this month.' : 'Every receipt from this person is complete.'}{month && e.incomplete > 0 ? ' Choose another month, or Whole period, to see the others.' : ''}</p>}
       <div className="btns"><button type="button" className="btn" onClick={onClose}>Close</button></div>
     </Modal>
   );
