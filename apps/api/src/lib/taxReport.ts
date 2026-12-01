@@ -70,6 +70,18 @@ export function totalsOf(rows: ImpactRow[]) {
   };
 }
 
+/** How many receipts with a problem are listed at once for one person. The total is always given beside them. */
+const SHOWN = 50;
+
+/** One person's receipts with a problem, in one month or the whole period: how many there are, and the newest of them (rows arrive newest first). */
+export function problemReceipts(rows: ImpactRow[], month?: string) {
+  const issues = rows.filter((r) => r.reasons.length && (!month || r.date.startsWith(month)));
+  return {
+    total: issues.length,
+    items: issues.slice(0, SHOWN).map((r) => ({ id: r.id, refNo: r.refNo, vendor: r.vendor, date: r.date, potentialLoss: r.potentialLoss, reasons: r.reasons, calc: r.calc })),
+  };
+}
+
 export function byEmployee(rows: ImpactRow[]) {
   const groups = new Map<number, ImpactRow[]>();
   for (const r of rows) groups.set(r.employeeId, [...(groups.get(r.employeeId) ?? []), r]);
@@ -81,7 +93,6 @@ export function byEmployee(rows: ImpactRow[]) {
       potentialLoss: t.potentialLoss, potentialSavings: t.potentialSavings,
       // The same kind of problem keeps coming back: three or more flagged receipts.
       recurring: issues.length >= 3,
-      submissions: issues.slice(0, 50).map((r) => ({ id: r.id, refNo: r.refNo, vendor: r.vendor, date: r.date, potentialLoss: r.potentialLoss, reasons: r.reasons, calc: r.calc })),
     };
   }).filter((e) => e.incomplete > 0 || e.potentialSavings > 0).sort((a, b) => b.potentialLoss - a.potentialLoss || b.incomplete - a.incomplete);
 }

@@ -488,6 +488,7 @@ a.btn.ghost{color:var(--muted)}
 .choice b{display:block}.choice small{display:block;color:var(--muted);font-weight:400;margin-top:2px}
 .choice.on{border-color:var(--accent);background:var(--accent-soft)}
 .choice.on .dot{border-color:var(--accent);background:radial-gradient(circle,var(--accent) 0 45%,transparent 50%)}
+.choice:disabled,.choice:disabled:hover{opacity:.55;cursor:not-allowed;border-color:var(--line)}
 .tick{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:var(--surface)}
 .tick.bad{border-color:var(--bad)}
 .tick label{display:flex;gap:12px;align-items:flex-start;cursor:pointer}
@@ -784,6 +785,37 @@ tr.sub td{background:var(--soft);font-size:.86rem}
 /* the red * on a question the form requires, as in the Google Form */
 i.req{color:var(--bad);font-style:normal;font-weight:700}
 .draftstat{margin:2px 0 0;min-height:1.2em;font-size:.8rem;color:var(--muted)}
+/* the batch dropdown and its search */
+.bs{display:grid;gap:6px}
+.bs-btn{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:10px 18px 10px 16px;border:1px solid var(--line);border-radius:12px;background:var(--surface);text-align:left;line-height:1.35;cursor:pointer}
+.bs-btn:hover:not(:disabled){border-color:var(--muted)}
+.bs-btn[aria-expanded=true]{border-color:var(--accent)}
+.bs-btn:disabled{cursor:default;opacity:.6}
+.bs-btn span{flex:1;min-width:0;overflow-wrap:anywhere}
+.bs small{display:block;font-size:.8rem;font-weight:400}
+.bs-btn i{flex:none;width:7px;height:7px;margin-top:-4px;border:solid var(--muted);border-width:0 2px 2px 0;rotate:45deg}
+.bs-btn[aria-expanded=true] i{margin-top:4px;rotate:225deg}
+.bs-pop{border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:0 12px 32px rgba(0,0,0,.12);padding:8px;display:grid;gap:6px}
+.bs .bs-pop ul{list-style:none;margin:0;padding:0;max-height:min(300px,45vh);overflow-y:auto}
+.bs .bs-pop li{margin:0;padding:9px 12px;border-radius:8px;line-height:1.35;overflow-wrap:anywhere;cursor:pointer}
+.bs .bs-pop li.on{background:var(--soft)}
+.bs .bs-pop li[aria-selected=true]{background:var(--accent-soft);font-weight:600}
+.bs .bs-pop li[aria-disabled]{color:var(--muted);cursor:default}
+.bs-none{padding:6px 12px 8px;font-size:.9rem;color:var(--muted)}
+/* unfinished forms above a new one: one line each, the amounts in a column */
+.drafts{margin-bottom:14px;overflow:hidden}
+.drafts .card-h small{display:block;font-size:.85rem}
+.drafts ul{list-style:none;margin:0;padding:0}
+.drafts li{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:6px 18px;padding:10px 20px;border-top:1px solid var(--line)}
+.drafts li:first-child{border-top:0}
+.drafts .d-main b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.drafts .d-main b.none{font-weight:400;color:var(--muted)}
+.drafts .d-main small{display:block;font-size:.8rem}
+.drafts .d-amt{font-weight:600;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+.drafts .d-act{display:flex;gap:6px}
+.drafts .d-more{display:block;width:100%;min-height:42px;border:0;border-top:1px solid var(--line);background:none;color:var(--accent);font-weight:600;font-size:.88rem;cursor:pointer}
+.drafts .d-more:hover{background:var(--soft)}
+@media(max-width:520px){.drafts li{grid-template-columns:minmax(0,1fr) auto;padding:10px 16px}.drafts .d-act{grid-column:1/-1}}
 /* the email schedule form */
 .modal.sf{padding:0;display:flex;flex-direction:column;overflow:hidden;width:min(760px,100%)}
 .modal.sf>h2{padding:20px 22px 0}

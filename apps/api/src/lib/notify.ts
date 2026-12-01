@@ -1,3 +1,4 @@
+import { cut } from '@reimsys/shared';
 import type { TemplateKey } from '@reimsys/shared';
 import { config } from '../config.js';
 import { prisma } from '../db.js';
@@ -22,7 +23,7 @@ export const batchUrl = (id: number) => `${config.webOrigin}/batches/${id}`;
 export async function notify(input: NotifyInput) {
   const ids = [...new Set(input.userIds)];
   if (!ids.length) return;
-  await prisma.notification.createMany({ data: ids.map((userId) => ({ userId, type: input.type, text: input.text.slice(0, 300), receiptId: input.receiptId ?? null, batchId: input.batchId ?? null })) });
+  await prisma.notification.createMany({ data: ids.map((userId) => ({ userId, type: input.type, text: cut(input.text, 300), receiptId: input.receiptId ?? null, batchId: input.batchId ?? null })) });
   if (!input.email) return;
   const users = await prisma.user.findMany({ where: { id: { in: ids }, isActive: true } });
   for (const u of users) {

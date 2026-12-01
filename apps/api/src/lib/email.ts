@@ -1,3 +1,4 @@
+import { cut } from '@reimsys/shared';
 import { randomUUID } from 'node:crypto';
 import nodemailer, { type Transporter } from 'nodemailer';
 import { config } from '../config.js';
@@ -84,7 +85,7 @@ export function explainMailError(err: unknown): string {
   if (code === 'ENOTFOUND' || code === 'EDNS') return 'That server address was not found. Check the spelling.';
   if (code === 'ETIMEDOUT' || (code === 'ESOCKET' && /timeout/i.test(msg))) return 'The server did not answer in time. Check the address and port, and that your network allows outgoing mail.';
   if (/wrong version number|SSL|TLS|ssl3/i.test(msg)) return 'Secure connection failed. Port 465 needs "Secure connection" on; port 587 needs it off.';
-  return (msg || code || 'Could not reach the mail server').slice(0, 250);
+  return cut(msg || code || 'Could not reach the mail server', 250);
 }
 
 /** The saved mail password was locked with a key this server does not have (a restored database without its storage folder, or a different SETTINGS_KEY). */
@@ -93,7 +94,7 @@ export const PASSWORD_UNREADABLE = 'The saved mail password cannot be unlocked o
 /** Records the email and queues it. Sending happens in the worker, with retries. */
 export async function queueEmail(input: { userId?: number; to: string; template: string; subject: string; html: string }) {
   const row = await prisma.emailLog.create({
-    data: { userId: input.userId ?? null, toEmail: input.to, template: input.template, subject: input.subject.slice(0, 200), body: input.html },
+    data: { userId: input.userId ?? null, toEmail: input.to, template: input.template, subject: cut(input.subject, 200), body: input.html },
   });
   await enqueue('email', { emailLogId: row.id });
 }
@@ -136,10 +137,10 @@ registerJob('email', async ({ emailLogId }: { emailLogId: number }) => {
     const accepted = (info.accepted ?? []).map(String), rejected = (info.rejected ?? []).map(String);
     // The server can accept the connection and still refuse the recipient, so look at who was actually accepted.
     if (!accepted.length) throw new Error(`The mail server refused every recipient (${rejected.join(', ') || 'none accepted'}). ${info.response ?? ''}`.trim());
-    const response = `Accepted for ${accepted.join(', ')}${rejected.length ? `; refused ${rejected.join(', ')}` : ''}. Server said: ${info.response ?? 'no reply'}`.slice(0, 300);
+    const response = cut(`Accepted for ${accepted.join(', ')}${rejected.length ? `; refused ${rejected.join(', ')}` : ''}. Server said: ${info.response ?? 'no reply'}`, 300);
     await prisma.emailLog.update({ where: { id: row.id }, data: { status: 'sent', sentAt: new Date(), error: null, response } });
   } catch (err) {
-    await prisma.emailLog.update({ where: { id: row.id }, data: { status: 'failed', error: explainMailError(err).slice(0, 300) } });
+    await prisma.emailLog.update({ where: { id: row.id }, data: { status: 'failed', error: cut(explainMailError(err), 300) } });
     throw err;
   }
 });

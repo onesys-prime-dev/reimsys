@@ -8,23 +8,25 @@ import { hashPassword, temporaryPassword } from '../lib/password.js';
 import { sendPasswordLink } from '../lib/passwordLinks.js';
 import { userRow } from '../lib/serialize.js';
 import { requireAuth, requirePerm } from '../middleware/auth.js';
+import { intParam } from '../lib/query.js';
 import { sendAvatar } from './me.js';
 
 export const usersRouter = Router();
 usersRouter.use(requireAuth);
 
-usersRouter.get('/:id/photo', async (req, res) => {
-  await sendAvatar(Number(req.params.id), res);
-});
-
-usersRouter.use(requirePerm('user.manage'));
-
-const include = { role: true } satisfies Prisma.UserInclude;
 const idParam = (v: unknown) => {
   const n = Number(v);
   if (!Number.isInteger(n) || n <= 0 || n > 2_147_483_647) throw notFound('User not found.');
   return n;
 };
+
+usersRouter.get('/:id/photo', async (req, res) => {
+  await sendAvatar(idParam(req.params.id), res);
+});
+
+usersRouter.use(requirePerm('user.manage'));
+
+const include = { role: true } satisfies Prisma.UserInclude;
 
 /** Number of other active users who could still manage users if this user were removed from that group. */
 async function otherManagers(excludeUserId: number) {
@@ -48,7 +50,7 @@ usersRouter.get('/', async (req, res) => {
   const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   const where: Prisma.UserWhereInput = {};
   if (q) where.OR = [{ name: { contains: q } }, { email: { contains: q } }];
-  if (req.query.roleId) where.roleId = Number(req.query.roleId);
+  if (req.query.roleId) where.roleId = intParam(req.query.roleId) ?? -1;
   if (req.query.active === 'true') where.isActive = true;
   if (req.query.active === 'false') where.isActive = false;
   const users = await prisma.user.findMany({ where, include, orderBy: [{ isActive: 'desc' }, { name: 'asc' }] });

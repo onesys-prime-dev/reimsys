@@ -683,7 +683,7 @@ Found and fixed on the way:
 Asked for: when going back to an encoded receipt, put it in the intended batch.
 - **Where:** a **Batch** field on the form (Reason for spending step) and **Choose batch / Change batch** on the receipt page, for the Med Ref who encoded it, until it is paid or disapproved.
 - **Which batches:** open ones whose cutoff has not run and is not running (`GET /receipts/batch-choices`). Accounting and the admins still make the batches.
-- **A draft** keeps the choice in `receipt.wantBatchId` (drafts are private, so it is not in the batch yet) and joins on submit. If the batch closed or filled meanwhile, the receipt is still submitted, and the Med Ref gets a bell notice saying it did not join and why. The batch page shows Accounting how many drafts are waiting to join.
+- **A draft** keeps the choice in `receipt.wantBatchId` (drafts are private, so it is not in the batch yet) and joins on submit. If the batch closed or filled meanwhile, the submit is refused and the Med Ref is asked to choose again (see "Reimbursement code on step 1" below; until 2026-12-01 it was submitted without the batch). Only a batch that closes in the moment of submitting still lets it through, with a bell notice saying it did not join and why. The batch page shows Accounting how many drafts are waiting to join.
 - **A submitted receipt** moves at once (`PUT /receipts/:id/batch`), with both batch rows locked as in late additions. Once its batch is closed or cut off, only Accounting can move it.
 - **Withdrawing** keeps the batch as the draft's choice while that batch is still open, so it rejoins when sent again.
 - Migration `20261127010000_batch_choice` (additive; rollback in `docs/rollback-batch-choice.sql`).
@@ -696,3 +696,15 @@ Asked for: open a specific reimbursement from any hint or word.
 
 ### Tests
 `packages/shared/test/search.test.ts`, `e2e/search-batch-choice-flow.mjs` (API), `e2e/search-batch-choice-ui.mjs` (Chrome, computer and phone), both in `run-all`. Help and the Word guide (Section 2 "Finding your way", Section 4 "Which batch", Start here) are updated.
+
+## Reimbursement code on step 1 (2026-12-01)
+The client's Google Form asks "New Reimbursement Code?" first. In REIMSYS that code is the batch.
+- **Where:** its own first step, **Reimbursement code**, before the BIR question, as in the client's original forms. It replaces the Batch field of the Reason for spending step. Shown to people who encode receipts. (First built on one page with the BIR question; split the same day.) An unfinished form saved before the split reopens one step earlier than it was left.
+- **New** (selected to start with) means no batch yet; Accounting can add one later. Med Refs still do not make batches. **Existing** picks one of the open batches and cannot go on until one is picked.
+- **Stop and ask:** if the chosen batch closed, was cut off, is running its cutoff or is full, nothing is submitted. The form returns to step 1; the receipt page's Submit button opens the batch chooser. The server enforces it (`checkJoinable`, codes `BATCH_NOT_OPEN` / `BATCH_FULL`). A returned receipt already in a closed batch is resubmitted as before.
+- **No second copy:** when a new receipt is created but the upload, batch or submit then fails, the form carries on as an edit of that receipt, so pressing again updates it. Before, it created another.
+- **A passing failure is not "not found":** the receipt page, the edit form and an unfinished form say "not found" only when the server answers so. Otherwise they keep what is on screen, or say it could not be loaded, and try again every few seconds.
+- **An answer that never arrives** (the server did the work, the page did not hear): creating sends a key kept with the unfinished form, so a repeat returns the receipt already made (`lib/createOnce.ts`, remembered in the `sequence` table, per person); a photo sent again is left as it is instead of refused; and a submit that went through is recognised and opens the receipt.
+- No database change.
+- Tests: `e2e/search-batch-choice-ui.mjs`, `e2e/search-batch-choice-flow.mjs`, `e2e/form-retry-ui.mjs`.
+- **Still to do:** the Word guide (Section 4 "Which batch").

@@ -1,5 +1,5 @@
 import {
-  DEFAULT_BRANDING_ACCENT, DEFAULT_TEMPLATES, TEMPLATE_KEYS, TEMPLATE_META, fillPlaceholders,
+  cut, DEFAULT_BRANDING_ACCENT, DEFAULT_TEMPLATES, TEMPLATE_KEYS, TEMPLATE_META, fillPlaceholders,
   type EmailBranding, type EmailTemplate, type TemplateKey, type TemplateView,
 } from '@reimsys/shared';
 import { config } from '../config.js';
@@ -137,7 +137,7 @@ export async function renderEmail(input: RenderInput): Promise<Rendered> {
   }
 
   const accent = b.accent;
-  const preheader = blocks.find((x) => x.kind === 'p')?.lines.join(' ').slice(0, 110) ?? '';
+  const preheader = cut(blocks.find((x) => x.kind === 'p')?.lines.join(' ') ?? '', 110);
   const footerLines = [b.footer, `This is an automated message from ${data.orgName}. Please do not reply to it.`].filter(Boolean);
 
   const bodyHtml = blocks.map((x) => x.kind === 'quote'

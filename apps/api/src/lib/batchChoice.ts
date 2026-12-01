@@ -23,6 +23,19 @@ export async function checkChoosable(batchId: number) {
 }
 
 /**
+ * Asked before a draft is submitted: can it still join the batch its Med Ref chose? If not, nothing is submitted and they are asked to choose
+ * again. A batch that closes in the moment between this and the joining is handled by the submit itself (sent without it, and they are told).
+ */
+export async function checkJoinable(batchId: number) {
+  const b = await prisma.batch.findUnique({ where: { id: batchId }, include: { _count: { select: { receipts: true } } } });
+  if (!b) return;
+  const again = 'Nothing was submitted. Choose another batch, or none, then submit again.';
+  if (running(b)) throw conflict(`Batch ${b.code} is running its cutoff right now. ${again}`, 'BATCH_NOT_OPEN');
+  if (isLateBatch(b)) throw conflict(`Batch ${b.code} is closed or its cutoff has run. ${again}`, 'BATCH_NOT_OPEN');
+  if (b._count.receipts >= BATCH_MAX) throw conflict(`Batch ${b.code} is full (${BATCH_MAX} receipts). ${again}`, 'BATCH_FULL');
+}
+
+/**
  * Moves a submitted receipt from its batch (or none) into another (or none). Both batch rows are locked, lower id first, so it never
  * overfills a batch, never lands in two, and cannot slip into one whose cutoff is running.
  */

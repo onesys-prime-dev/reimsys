@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cleanDeep, cleanText, isBlank } from '../src/text';
+import { cleanDeep, cleanText, cut, isBlank, tooDeep, wellFormed } from '../src/text';
 
 // The blank-looking characters reported by the testers, and the other ones that behave the same way
 const BLANKS: [string, string][] = [
@@ -44,5 +44,32 @@ describe('text that only looks empty', () => {
   it('cleanDeep cleans every text in a request, and leaves other values and the named keys alone', () => {
     const out = cleanDeep({ note: 'ㅤxㅤ', n: 5, ok: true, nested: { list: ['​', ' y '] }, password: ' ​ keep ​ ' }, ['password']);
     expect(out).toEqual({ note: 'x', n: 5, ok: true, nested: { list: ['', 'y'] }, password: ' ​ keep ​ ' });
+  });
+});
+
+const FACE = '\u{1F600}'; // one emoji, two units long
+
+describe('cutting long text short', () => {
+  it('never leaves half an emoji', () => {
+    expect(cut('ab' + FACE + 'cd', 3)).toBe('ab');
+    expect(cut('ab' + FACE + 'cd', 4)).toBe('ab' + FACE);
+    expect(cut('abcdef', 3)).toBe('abc');
+    expect(cut('abc', 3)).toBe('abc');
+    for (let n = 1; n < 12; n++) expect(wellFormed(cut('x' + FACE.repeat(6), n))).toBe(cut('x' + FACE.repeat(6), n));
+  });
+  it('replaces a stray half that arrives in a request, and leaves whole emoji alone', () => {
+    expect(wellFormed('a\ud800b\udc00c')).toBe('a\ufffdb\ufffdc');
+    expect(wellFormed('ok ' + FACE)).toBe('ok ' + FACE);
+    expect(cleanDeep({ name: ' x\ud800 ', list: [FACE] })).toEqual({ name: 'x\ufffd', list: [FACE] });
+  });
+});
+
+describe('lists inside lists', () => {
+  it('are counted, however deep, without running out of room', () => {
+    expect(tooDeep({ a: [{ b: 1 }] }, 3)).toBe(false);
+    expect(tooDeep({ a: [{ b: 1 }] }, 2)).toBe(true);
+    expect(tooDeep(JSON.parse('['.repeat(100_000) + ']'.repeat(100_000)), 32)).toBe(true);
+    expect(tooDeep('text', 1)).toBe(false);
+    expect(tooDeep(null, 1)).toBe(false);
   });
 });

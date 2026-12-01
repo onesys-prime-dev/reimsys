@@ -1,6 +1,7 @@
 // Checks the client's reimbursement form against a running API: required answers, warnings, the Checker's confirmation,
 // import and export columns, reports, the PDF and the company settings.
 // Usage: node e2e/client-form.mjs
+import { isDeepStrictEqual } from 'node:util';
 const BASE = process.env.API ?? 'http://localhost:4000/api';
 const PASSWORD = 'Reimsys#2026';
 let failed = 0, passed = 0;
@@ -211,7 +212,8 @@ try {
   await admin.put('/app-settings', s0.settings);
 }
 const s1 = (await ana.get('/app-settings')).data.settings;
-check('the settings are put back as they were', JSON.stringify(s1) === JSON.stringify(s0.settings), JSON.stringify(Object.keys(s0.settings).filter((k) => s0.settings[k] !== s1[k]).map((k) => `${k}: ${s0.settings[k]} -> ${s1[k]}`)));
+// Compared value by value: the order the server lists them in changes after the first save since it started.
+check('the settings are put back as they were', isDeepStrictEqual(s1, s0.settings), JSON.stringify(Object.keys(s0.settings).filter((k) => s0.settings[k] !== s1[k]).map((k) => `${k}: ${s0.settings[k]} -> ${s1[k]}`)));
 const rs = await admin.post('/app-settings/reset');
 check('"reset to default" works', rs.status === 200 && JSON.stringify(rs.data.settings) === JSON.stringify(rs.data.defaults));
 await admin.put('/app-settings', s0.settings);

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
-import { forgotSchema, loginSchema, resetSchema } from '@reimsys/shared';
+import { cut, forgotSchema, loginSchema, resetSchema } from '@reimsys/shared';
 import { config } from '../config.js';
 import { prisma } from '../db.js';
 import { audit } from '../lib/audit.js';
@@ -129,8 +129,8 @@ authRouter.post('/login', loginLimiter, async (req, res) => {
       data: {
         tokenHash: sha256(token),
         userId: user.id,
-        userAgent: req.get('user-agent')?.slice(0, 255) ?? null,
-        ip: req.ip?.slice(0, 64) ?? null,
+        userAgent: cut(req.get('user-agent') ?? '', 255) || null,
+        ip: req.ip ? cut(req.ip, 64) : null,
         createdAt: created.createdAt,
         expiresAt: created.expiresAt,
       },

@@ -104,10 +104,12 @@ console.log('\nThe chosen batch closed before the draft was sent');
 let D2 = await draft('ana', 'Batch missed draft', 99);
 await call(U.ana, 'PUT', `/receipts/${D2.id}/batch`, { batchId: BX.id });
 await call(U.rica, 'PATCH', `/batches/${BX.id}`, { closed: true });
-const before = Math.max(0, ...(await call(U.ana, 'GET', '/notifications')).d.items.map((n) => n.id));
+const refused = await call(U.ana, 'POST', `/receipts/${D2.id}/submit`, { version: (await get(U.ana, D2.id)).version });
+ok('submitting is refused, and says to choose again', refused.s === 409 && refused.d.error.code === 'BATCH_NOT_OPEN' && /Nothing was submitted\. Choose another batch, or none/.test(refused.d.error.message), JSON.stringify(refused.d));
+D2 = await get(U.ana, D2.id);
+ok('so it is still a draft that remembers the batch', D2.status === 'draft' && !D2.batch && D2.wantBatch?.id === BX.id, JSON.stringify([D2.status, D2.wantBatch]));
+await call(U.ana, 'PUT', `/receipts/${D2.id}/batch`, { batchId: null });
 D2 = await step(U.ana, await get(U.ana, D2.id), 'submit');
-ok('it is still submitted, outside the batch', D2.status === 'submitted' && !D2.batch && !D2.wantBatch);
-const told = (await call(U.ana, 'GET', '/notifications')).d.items.filter((n) => n.id > before && n.receiptId === D2.id);
-ok('and she is told it did not join, and why', told.some((n) => /did not join B-\d{4}-\d{6}/.test(n.text) && /Accounting can still add/.test(n.text)), JSON.stringify(told));
+ok('after choosing none it is submitted, with no batch', D2.status === 'submitted' && !D2.batch && !D2.wantBatch);
 
 done();

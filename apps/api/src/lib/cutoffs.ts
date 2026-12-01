@@ -1,6 +1,6 @@
 import { Prisma, type BatchSchedule } from '@prisma/client';
 import {
-  CUTOFF_CLAIM_MS, CUTOFF_PART_SIZE, CUTOFF_STATUSES, batchLabel, cutoffBatchName, fmtCutoff, nextCutoff, parseCutoffRule, zonedDate, type CutoffRule,
+  cut as cutText, CUTOFF_CLAIM_MS, CUTOFF_PART_SIZE, CUTOFF_STATUSES, batchLabel, cutoffBatchName, fmtCutoff, nextCutoff, parseCutoffRule, zonedDate, type CutoffRule,
 } from '@reimsys/shared';
 import { prisma, type Tx } from '../db.js';
 import { getSettings, settingsReady } from './appSettings.js';
@@ -156,7 +156,7 @@ export async function runCutoff(batchId: number, actor: Actor, opts: { now?: Dat
       const part = Math.max(1, last._max.part ?? 1) + 1;
       const p = await tx.batch.create({
         data: {
-          code: await nextBatchCode(tx), name: s ? cutoffBatchName(s.name, cutoffAt, tz, part) : `${(b.name ?? b.code).slice(0, 66)} (part ${part})`,
+          code: await nextBatchCode(tx), name: s ? cutoffBatchName(s.name, cutoffAt, tz, part) : `${cutText(b.name ?? b.code, 66)} (part ${part})`,
           createdById: b.createdById, scheduleId: b.scheduleId, cutoffAt, cutoffRule: b.cutoffRule, part, partOfId: b.id, closedAt: now, cutoffDoneAt: now,
         },
       });

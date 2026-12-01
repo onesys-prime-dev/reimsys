@@ -11,8 +11,10 @@ interface Totals {
 interface Worst { id: number; refNo: string; vendor: string; date: string; employee: string; potentialLoss: number; reasons: string[] }
 interface Employee {
   employeeId: number; employee: string; receipts: number; answeredNo: number; incomplete: number; potentialLoss: number; potentialSavings: number; recurring: boolean;
-  submissions: { id: number; refNo: string; vendor: string; date: string; potentialLoss: number; reasons: string[]; calc: { rate: number; gross: number; net: number; ifNo: number; ifYes: number } | null }[];
 }
+/** One receipt with a problem, in the window about one person. */
+interface Submission { id: number; refNo: string; vendor: string; date: string; potentialLoss: number; reasons: string[]; calc: { rate: number; gross: number; net: number; ifNo: number; ifYes: number } | null }
+interface Period { from: string; to: string }
 interface Cell { receipts: number; answeredNo: number; incomplete: number; potentialLoss: number; potentialSavings: number }
 interface EmployeeMonths { months: string[]; employees: { employeeId: number; employee: string; cells: Record<string, Cell> }[] }
 interface Impact { scope: 'all' | 'own'; people?: { id: number; name: string }[]; employeeId?: number | null; truncated?: boolean; rate: number; totals: Totals; months: { month: string; potentialLoss: number; potentialSavings: number }[]; worst: Worst[]; employees: Employee[]; employeeMonths?: EmployeeMonths }
@@ -139,7 +141,7 @@ function TaxImpactSection() {
             ) : <p className="muted">Nothing to show. No receipt has a potential loss or missing details.</p>
           )}
 
-          {d.data && shown === 'employees' && <EmployeePane employees={d.data.employees} byMonth={d.data.employeeMonths} />}
+          {d.data && shown === 'employees' && <EmployeePane employees={d.data.employees} byMonth={d.data.employeeMonths} period={{ from, to }} />}
         </div>
       </section>
     </div>
@@ -150,7 +152,7 @@ type SortKey = 'loss' | 'no' | 'receipts' | 'name';
 const SORTS: { key: SortKey; label: string }[] = [{ key: 'loss', label: 'Potential loss' }, { key: 'no', label: 'Answered No' }, { key: 'receipts', label: 'Receipts' }, { key: 'name', label: 'Name' }];
 
 /** Who answered No or left details incomplete, ranked. The list is the first thing on the tab; a click on a name opens everything about that person. */
-function EmployeePane({ employees, byMonth }: { employees: Employee[]; byMonth?: EmployeeMonths }) {
+function EmployeePane({ employees, byMonth, period }: { employees: Employee[]; byMonth?: EmployeeMonths; period: Period }) {
   const [sort, setSort] = useState<SortKey>('loss');
   const [openId, setOpenId] = useState<number | null>(null);
   if (!employees.length) return <p className="muted">No employee has a potential loss or incomplete receipts.</p>;
@@ -181,7 +183,7 @@ function EmployeePane({ employees, byMonth }: { employees: Employee[]; byMonth?:
         <tbody>{list.map((e) => <EmployeeRow key={e.employeeId} e={e} maxLoss={maxLoss} onOpen={() => setOpenId(e.employeeId)} />)}</tbody>
       </table></div>
       <p className="muted ev-note">Ranked by what answering No or leaving details out may have cost. <b>Needs attention</b> means three or more of a person's receipts have a problem. Click a name to see everything about that person, month by month. A general view for now: the criteria will be defined later.</p>
-      {open && <EmployeeModal e={open} months={byMonth?.employees.find((x) => x.employeeId === open.employeeId)?.cells ?? {}} onClose={() => setOpenId(null)} />}
+      {open && <EmployeeModal e={open} months={byMonth?.employees.find((x) => x.employeeId === open.employeeId)?.cells ?? {}} period={period} onClose={() => setOpenId(null)} />}
     </div>
   );
 }
@@ -208,14 +210,18 @@ const thisMonth = () => { const d = new Date(); return `${d.getFullYear()}-${Str
 const lastMonth = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
 
 /** Everything about one person: the whole period, then month by month (this month, last month, earlier). Pick a month to see only its figures and receipts. */
-function EmployeeModal({ e, months, onClose }: { e: Employee; months: Record<string, Cell>; onClose: () => void }) {
+function EmployeeModal({ e, months, period, onClose }: { e: Employee; months: Record<string, Cell>; period: Period; onClose: () => void }) {
   const cur = thisMonth(), prev = lastMonth();
   const [month, setMonth] = useState<string | null>(cur);
   const keys = [...new Set([cur, ...Object.keys(months)])].sort().reverse();
   const tag = (m: string) => (m === cur ? 'This month' : m === prev ? 'Last month' : '');
   const figs: Cell = month ? (months[month] ?? { receipts: 0, answeredNo: 0, incomplete: 0, potentialLoss: 0, potentialSavings: 0 }) : e;
   const pct = figs.receipts ? Math.round((figs.answeredNo / figs.receipts) * 100) : 0;
-  const subs = [...e.submissions].filter((r) => !month || r.date.startsWith(month)).sort((x, y) => y.potentialLoss - x.potentialLoss);
+  // Fetched for the month picked (or the whole period) within the page's dates: the newest ones, shown with the largest loss on top.
+  const q = new URLSearchParams({ employeeId: String(e.employeeId), ...(month ? { month } : {}), ...(period.from ? { from: period.from } : {}), ...(period.to ? { to: period.to } : {}) }).toString();
+  const list = useQuery({ queryKey: ['dashboard', 'tax-impact-receipts', q], queryFn: () => api<{ total: number; items: Submission[] }>(`/dashboard/tax-impact/receipts?${q}`) });
+  const subs = [...(list.data?.items ?? [])].sort((x, y) => y.potentialLoss - x.potentialLoss);
+  const total = list.data?.total ?? 0;
   return (
     <Modal title={e.employee} onClose={onClose} className="wide ev-modal">
       <div className="ev-mh">
@@ -237,8 +243,12 @@ function EmployeeModal({ e, months, onClose }: { e: Employee; months: Record<str
           </select>
         </label>
       )}
-      <h3 style={{ margin: '16px 0 6px' }}>Receipts with a problem{month ? ` in ${monthLabel(month)}` : ''} <small className="muted">({subs.length}{!month && e.incomplete > subs.length ? ' shown' : ''})</small></h3>
-      {subs.length ? (
+      <h3 style={{ margin: '16px 0 6px' }}>Receipts with a problem{month ? ` in ${monthLabel(month)}` : ''} {list.data && <small className="muted" data-testid="ev-count">({total > subs.length ? `${subs.length} newest of ${total}` : total})</small>}</h3>
+      {!list.data ? (
+        list.isError
+          ? <p className="muted" role="alert">The receipts could not be loaded. <button type="button" className="btn sm" onClick={() => list.refetch()}>Try again</button></p>
+          : <p className="muted">Loading…</p>
+      ) : subs.length ? (
         <div className="ev-list" data-testid="ev-receipts">
           {subs.map((r) => (
             <Link key={r.id} to={`/receipts/${r.id}`} className="ev-r">
@@ -253,7 +263,7 @@ function EmployeeModal({ e, months, onClose }: { e: Employee; months: Record<str
             </Link>
           ))}
         </div>
-      ) : <p className="muted">None{month ? ' in this month' : ''}. Every receipt from this person is complete.</p>}
+      ) : <p className="muted" data-testid="ev-none">{month ? 'No receipt with a problem in this month.' : 'Every receipt from this person is complete.'}{month && e.incomplete > 0 ? ' Choose another month, or Whole period, to see the others.' : ''}</p>}
       <div className="btns"><button type="button" className="btn" onClick={onClose}>Close</button></div>
     </Modal>
   );

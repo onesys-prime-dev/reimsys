@@ -100,10 +100,10 @@ await ana.waitForSelector('.steph');
 ok('a VAT problem on a receipt with no BIR invoice lands on the invoice details', (await ana.locator('.steph').innerText()) === 'Invoice details');
 await ana.goto(`/receipts/${r1.id}/edit?step=nonsense`);
 await ana.waitForSelector('.steph');
-ok('an unknown step is ignored and the form starts at the beginning', (await ana.locator('.steph').innerText()) === 'Reimbursement details');
+ok('an unknown step is ignored and the form starts at the beginning', (await ana.locator('.steph').innerText()) === 'Reimbursement code');
 await ana.goto('/receipts/new?step=evidence');
 await ana.waitForSelector('.steph');
-ok('a step in the address of a NEW receipt is ignored too', (await ana.locator('.steph').innerText()) === 'Reimbursement details');
+ok('a step in the address of a NEW receipt is ignored too', (await ana.locator('.steph').innerText()) === 'Reimbursement code');
 
 console.log('Who sees Fix');
 const checker = await open('liza.santos@example.com');

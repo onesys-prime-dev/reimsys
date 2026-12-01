@@ -4,14 +4,16 @@ import rateLimit from 'express-rate-limit';
 import ExcelJS from 'exceljs';
 import type { Prisma } from '@prisma/client';
 import {
-  EVIDENCE_MAX_BYTES, EVIDENCE_MAX_FILES, TRANSITIONS, actionBodySchema, listQuerySchema, makeReceiptSchema, vatChecks, isCompleteTin,
+  cut, EVIDENCE_MAX_BYTES, EVIDENCE_MAX_FILES, TRANSITIONS, actionBodySchema, listQuerySchema, makeReceiptSchema, vatChecks, isCompleteTin,
   type ReceiptAction, type ReceiptStatus, canEditReceipt, transitionFor, bulkSchema, commentSchema,
   cleanFormData, VAT_LABEL, classificationText, issuesText, issuesFor, joinIssues, fixStepFor, RETURN_ISSUE_CODES, type ReturnIssueCode,
   batchChoiceSchema, canAddToBatch, isLateBatch,
 } from '@reimsys/shared';
-import { checkChoosable, isChoosable, moveOwnReceipt } from '../lib/batchChoice.js';
+import { checkChoosable, checkJoinable, isChoosable, moveOwnReceipt } from '../lib/batchChoice.js';
 import { zoneOf } from '../lib/cutoffs.js';
+import { createOnce, requestKeySchema } from '../lib/createOnce.js';
 import { prisma } from '../db.js';
+import { config } from '../config.js';
 import { audit } from '../lib/audit.js';
 import { HttpError, badRequest, conflict, forbidden, notFound } from '../lib/errors.js';
 import { enqueue } from '../lib/jobs.js';
@@ -86,8 +88,8 @@ receiptsRouter.get('/encoders', async (req, res) => {
 
 /** The batches a Med Ref can put their own receipt in: still open, cutoff not run yet. */
 receiptsRouter.get('/batch-choices', requirePerm('receipt.create'), async (_req, res) => {
-  const rows = await prisma.batch.findMany({ where: { closedAt: null }, include: { schedule: { select: { timeZone: true } } }, orderBy: { id: 'desc' }, take: 200 });
-  res.json({ batches: rows.filter(isChoosable).slice(0, 100).map((b) => ({ id: b.id, code: b.code, name: b.name, cutoffAt: b.cutoffAt, timeZone: zoneOf(b) })) });
+  const rows = await prisma.batch.findMany({ where: { closedAt: null }, include: { schedule: { select: { timeZone: true } } }, orderBy: { id: 'desc' }, take: 2000 });
+  res.json({ batches: rows.filter(isChoosable).map((b) => ({ id: b.id, code: b.code, name: b.name, cutoffAt: b.cutoffAt, timeZone: zoneOf(b) })) });
 });
 
 /**
@@ -140,12 +142,14 @@ receiptsRouter.get('/export', async (req, res) => {
 
 receiptsRouter.post('/', requirePerm('receipt.create'), async (req, res) => {
   const data = makeReceiptSchema(getSettings(), false).parse(req.body);
+  const { requestKey } = requestKeySchema.parse(req.body);
   await assertChargeLocation(data.chargeLocationId);
-  const r = await prisma.$transaction(async (tx) =>
+  const { receipt: r, again } = await createOnce(req.auth!.user.id, requestKey, async (tx) =>
     tx.receipt.create({ data: { refNo: await nextReceiptRef(tx), encoderId: req.auth!.user.id, ...formColumns(data) }, include: receiptInclude }),
   );
-  await audit(req, { action: 'receipt.created', entityType: 'receipt', entityId: r.id, summary: `created the draft ${r.refNo}`, after: { payee: r.payee, amount: data.amount } });
-  res.status(201).json({ receipt: await receiptDetail(req.auth!, r) });
+  if (!again) await audit(req, { action: 'receipt.created', entityType: 'receipt', entityId: r.id, summary: `created the draft ${r.refNo}`, after: { payee: r.payee, amount: data.amount } });
+  // `again`: this is the receipt made by an earlier copy of the request; the page then saves its current answers into it.
+  res.status(again ? 200 : 201).json({ receipt: await receiptDetail(req.auth!, r), ...(again ? { again: true } : {}) });
 });
 
 /* ---------- one receipt ---------- */
@@ -211,15 +215,18 @@ receiptsRouter.post('/:id/copy', requirePerm('receipt.create'), async (req, res)
 /* ---------- evidence ---------- */
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: EVIDENCE_MAX_BYTES, files: EVIDENCE_MAX_FILES } });
-const uploadLimiter = rateLimit({ windowMs: 60_000, limit: 60, standardHeaders: true, legacyHeaders: false, message: { error: { code: 'RATE_LIMIT', message: 'Too many uploads. Wait a minute.' } } });
+const uploadLimiter = rateLimit({ windowMs: 60_000, limit: 60, standardHeaders: true, legacyHeaders: false, skip: () => config.rateLimitOff, message: { error: { code: 'RATE_LIMIT', message: 'Too many uploads. Wait a minute.' } } });
 
 receiptsRouter.post('/:id/evidence', requirePerm('receipt.create'), uploadLimiter, upload.array('files', EVIDENCE_MAX_FILES), async (req, res) => {
   const r = await loadVisible(req.auth!, idParam(req.params.id));
   assertOwner(req.auth!, r);
   if (!canEditReceipt(r.status as ReceiptStatus)) throw conflict('Evidence is locked while this receipt is in review.', 'INVALID_STATE');
-  const files = (req.files as Express.Multer.File[]) ?? [];
+  // Checked, not assumed: what arrives with a request is only treated as a list when it is one.
+  let files = Array.isArray(req.files) ? req.files : [];
   if (!files.length) throw badRequest('Choose at least one file.');
   const existing = await prisma.receiptEvidence.findMany({ where: { receiptId: r.id, deletedAt: null } });
+  // The page is sending again after an answer that never came: what already arrived is left as it is, not refused as a second copy.
+  if (req.body?.again === '1') files = files.filter((f) => !existing.some((e) => e.sha256 === sha256Of(f.buffer)));
   if (existing.length + files.length > getSettings().evidenceMaxFiles) throw badRequest(`A receipt can have up to ${getSettings().evidenceMaxFiles} files.`, 'TOO_MANY_FILES');
 
   const maxMb = getSettings().evidenceMaxMb;
@@ -237,7 +244,7 @@ receiptsRouter.post('/:id/evidence', requirePerm('receipt.create'), uploadLimite
     if (other) warnings.push(`"${f.originalname}" was also used on ${other.receipt.refNo}.`);
     const storedName = await saveFile(`evidence/${r.id}`, kind.ext, f.buffer);
     const row = await prisma.receiptEvidence.create({
-      data: { receiptId: r.id, fileName: f.originalname.slice(0, 200), storedName, mime: kind.mime, size: f.size, sha256: hash, uploadedById: req.auth!.user.id },
+      data: { receiptId: r.id, fileName: cut(f.originalname, 200), storedName, mime: kind.mime, size: f.size, sha256: hash, uploadedById: req.auth!.user.id },
     });
     created.push(row);
     await audit(req, { action: 'evidence.uploaded', entityType: 'receipt', entityId: r.id, summary: `uploaded evidence "${row.fileName}"` });
@@ -352,6 +359,8 @@ export async function runAction(req: import('express').Request, action: ReceiptA
     if (r.birInvoice && (r.vatExemptAmount === null || r.discountAmount === null)) missing.push('the VAT-exempt amount and discount');
     if (missing.length) throw badRequest(`Open the receipt and complete ${missing.join(', ')} before submitting.`, 'FORM_INCOMPLETE');
     if (r.vendorTin && !isCompleteTin(r.vendorTin)) throw badRequest('Enter the complete vendor TIN (000-000-000-00000) before submitting.', 'TIN_INCOMPLETE');
+    // The batch the Med Ref chose must still take it: otherwise they are asked, before anything is sent.
+    if (r.wantBatchId && !r.batchId) await checkJoinable(r.wantBatchId);
   }
   const now = new Date();
   // Defence in depth: whatever the status says, a decision needs a recorded check by someone else.
@@ -424,7 +433,8 @@ export async function runAction(req: import('express').Request, action: ReceiptA
 
   if (action === 'withdraw' && r.batch) await audit(req, { action: 'batch.receipt_removed', entityType: 'receipt', entityId: r.id, summary: `removed from batch ${r.batch.code} (withdrawn${rejoin ? '; it rejoins when sent again' : ''})`, before: { batch: r.batch.code } });
 
-  // A draft whose Med Ref chose a batch joins it now. If that batch closed or filled meanwhile, the receipt is still submitted and they are told.
+  // A draft whose Med Ref chose a batch joins it now. If that batch closed or filled in the moment since it was checked above, the receipt is
+  // still submitted and they are told.
   // (Only when it is not in a batch yet: a returned receipt sent again is usually still in its batch.)
   if (action === 'submit' && r.wantBatchId && !r.batchId) {
     const code = r.wantBatch?.code ?? 'the chosen batch';
@@ -495,7 +505,7 @@ receiptsRouter.get('/:id/comments', async (req, res) => {
   res.json({ comments: rows.map((c) => ({ id: c.id, body: c.body, createdAt: c.createdAt, author: c.author, mine: c.authorId === req.auth!.user.id })) });
 });
 
-const commentLimiter = rateLimit({ windowMs: 60_000, limit: 20, standardHeaders: true, legacyHeaders: false, message: { error: { code: 'RATE_LIMIT', message: 'You are commenting very fast. Wait a moment.' } } });
+const commentLimiter = rateLimit({ windowMs: 60_000, limit: 20, standardHeaders: true, legacyHeaders: false, skip: () => config.rateLimitOff, message: { error: { code: 'RATE_LIMIT', message: 'You are commenting very fast. Wait a moment.' } } });
 
 receiptsRouter.post('/:id/comments', commentLimiter, async (req, res) => {
   const r = await loadVisible(req.auth!, idParam(req.params.id));
@@ -506,7 +516,7 @@ receiptsRouter.post('/:id/comments', commentLimiter, async (req, res) => {
   // Everyone who has touched this receipt hears about it, except the person who wrote it.
   const earlier = await prisma.comment.findMany({ where: { receiptId: r.id }, select: { authorId: true }, distinct: ['authorId'] });
   const people = [r.encoderId, r.checkedById, r.decidedById, ...earlier.map((x) => x.authorId)].filter((x): x is number => !!x && x !== me.id);
-  await notify({ userIds: people, type: 'receipt.commented', receiptId: r.id, text: `${me.name} commented on ${r.refNo}: ${body.slice(0, 120)}` });
+  await notify({ userIds: people, type: 'receipt.commented', receiptId: r.id, text: `${me.name} commented on ${r.refNo}: ${cut(body, 120)}` });
   res.status(201).json({ comment: { id: c.id, body: c.body, createdAt: c.createdAt, author: { id: me.id, name: me.name }, mine: true } });
 });
 

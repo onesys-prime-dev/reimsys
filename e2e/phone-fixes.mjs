@@ -5,7 +5,7 @@ import { chromium } from 'playwright';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fillQuickForm } from './form-helpers.mjs';
+import { fillQuickForm, pastCode } from './form-helpers.mjs';
 
 const OUT = process.argv[2] ?? path.join(os.tmpdir(), 'reimsys-phone-fixes');
 fs.mkdirSync(OUT, { recursive: true });
@@ -21,7 +21,7 @@ await p.waitForSelector('.shell');
 
 console.log('The date box');
 await p.goto('/receipts/new');
-await p.waitForSelector('.steps');
+await pastCode(p);
 await p.getByRole('radio', { name: /^No/ }).first().click();
 await p.click('button:has-text("Next")');
 await p.waitForSelector('input[type=date]');

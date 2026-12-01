@@ -1,3 +1,4 @@
+import { cut } from '@reimsys/shared';
 import type { Request } from 'express';
 import { prisma } from '../db.js';
 
@@ -24,11 +25,11 @@ export async function audit(req: Request | null, input: AuditInput) {
         action: input.action,
         entityType: input.entityType,
         entityId: input.entityId == null ? null : String(input.entityId),
-        summary: input.summary?.slice(0, 255) ?? null,
+        summary: input.summary ? cut(input.summary, 255) : null,
         before: json(input.before),
         after: json(input.after),
-        ip: req?.ip?.slice(0, 64) ?? null,
-        userAgent: req?.get('user-agent')?.slice(0, 255) ?? null,
+        ip: req?.ip ? cut(req.ip, 64) : null,
+        userAgent: cut(req?.get('user-agent') ?? '', 255) || null,
       },
     });
   } catch (err) {

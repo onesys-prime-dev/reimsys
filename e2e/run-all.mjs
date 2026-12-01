@@ -13,14 +13,16 @@ const ALL = [
   // API
   ...['api-flow', 'privacy-flow', 'profile-flow', 'payment-flow', 'batch-flow', 'batch-cutoff-flow', 'search-batch-choice-flow', 'return-issues-flow', 'client-form', 'form-fields', 'form-drafts', 'missing-file', 'admin-role', 'email-roles', 'tax-impact', 'email-timing', 'password-links', 'realtime-api', 'session', 'security', 'reminders', 'list-total', 'retention', 'mail-check', 'blank-text', 'friendly-error', 'bad-input', 'build-info'].map((n) => [n, 'node', [`e2e/${n}.mjs`]]),
   // browser
-  ...['ui-flow', 'blank-ui', 'error-toast', 'evidence-loading', 'guide-loading', 'privacy-ui', 'privacy-scroll', 'privacy-settings-ui', 'profile-ui', 'password-eye', 'access-tabs', 'help-ui', 'payment-ui', 'batch-ui', 'batch-cutoff-ui', 'search-batch-choice-ui', 'new-features-roles', 'return-ui', 'scan-ui', 'scan-live', 'zoom-ui', 'scan-scroll', 'phone-fixes', 'settings-input', 'profile-photo', 'role-sweep', ...(quick ? [] : ['dark-sweep', 'appearance', 'email-schedules', 'all-emails', 'client-form-ui', 'tax-dashboard-ui', 'form-errors-ui', 'form-draft-ui', 'tax-form-ui', 'more-proof-ui', 'guide-ui'])].map((n) => [n, 'node', [`e2e/${n}.mjs`]]),
+  ...['ui-flow', 'blank-ui', 'error-toast', 'evidence-loading', 'guide-loading', 'privacy-ui', 'privacy-scroll', 'privacy-settings-ui', 'profile-ui', 'password-eye', 'access-tabs', 'help-ui', 'payment-ui', 'batch-ui', 'batch-cutoff-ui', 'search-batch-choice-ui', 'new-features-roles', 'return-ui', 'scan-ui', 'scan-live', 'zoom-ui', 'scan-scroll', 'phone-fixes', 'settings-input', 'profile-photo', 'role-sweep', ...(quick ? [] : ['dark-sweep', 'appearance', 'email-schedules', 'all-emails', 'client-form-ui', 'tax-dashboard-ui', 'form-errors-ui', 'form-draft-ui', 'form-retry-ui', 'tax-form-ui', 'more-proof-ui', 'guide-ui'])].map((n) => [n, 'node', [`e2e/${n}.mjs`]]),
 ];
 const size = Math.ceil(ALL.length / parts);
 const STEPS = ALL.slice((part - 1) * size, part * size);
 const results = [];
+// These two need the server that also serves the built web app (security headers, the real sign-in page), not the development web server.
+const SERVED = { WEB: new URL(process.env.API ?? 'http://localhost:4000/api').origin };
 for (const [name, cmd, args] of STEPS) {
   const t0 = Date.now();
-  const r = spawnSync(cmd, args, { env: { ...process.env, RATE_LIMIT_OFF: '1' }, encoding: 'utf8', shell: process.platform === 'win32', timeout: 480_000, maxBuffer: 1 << 26 });
+  const r = spawnSync(cmd, args, { env: { ...process.env, RATE_LIMIT_OFF: '1', ...(name === 'session' || name === 'security' ? SERVED : {}) }, encoding: 'utf8', shell: process.platform === 'win32', timeout: 480_000, maxBuffer: 1 << 26 });
   const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
   const ok = r.status === 0 && !r.error;
   const secs = Math.round((Date.now() - t0) / 1000);

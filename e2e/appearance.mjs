@@ -33,7 +33,7 @@ await call(cookie, 'PATCH', '/me/preferences', { theme: 'light', appearance: DEF
 const b = await chromium.launch({ channel: 'chrome' });
 const errors = [];
 async function open(email, size) {
-  const ctx = await b.newContext({ viewport: size, baseURL: 'http://localhost:5173' });
+  const ctx = await b.newContext({ viewport: size, baseURL: process.env.WEB ?? 'http://localhost:5173' });
   const p = await ctx.newPage();
   p.on('pageerror', (e) => errors.push(String(e)));
   await p.goto('/'); await p.fill('input[type=email]', email); await p.fill('input[type=password]', 'Reimsys#2026'); await p.click('button[type=submit]'); await p.waitForSelector('.shell');

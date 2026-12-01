@@ -45,8 +45,13 @@ console.log('\nManagement sees every employee');
 const all = (await call(U.admin, 'GET', '/dashboard/tax-impact' + q)).d;
 check('scope is "all"', all.scope === 'all');
 check('the company totals match', all.totals.receipts === 2 && all.totals.potentialLoss === 2.4 && all.totals.potentialSavings === 1.2, JSON.stringify(all.totals));
-const ana = all.employees.find((e) => e.submissions.some((s) => s.id === no.id));
-check('the employee evaluation names the person, with the loss and the submission', !!ana && ana.potentialLoss === 2.4 && ana.answeredNo === 1 && ana.incomplete === 1 && ana.submissions.length === 1 && ana.submissions[0].refNo === no.refNo, JSON.stringify(all.employees));
+const listOf = (who, id, more = '') => call(who, 'GET', `/dashboard/tax-impact/receipts?employeeId=${id}${more}`);
+const ana = all.employees.find((e) => e.incomplete === 1);
+const anas = ana ? (await listOf(U.admin, ana.employeeId, q.replace('?', '&'))).d : null;
+check('the employee evaluation names the person, with the loss and the submission', !!ana && ana.potentialLoss === 2.4 && ana.answeredNo === 1 && anas.total === 1 && anas.items.length === 1 && anas.items[0].refNo === no.refNo, JSON.stringify([all.employees, anas]));
+check('the report itself does not carry anyone\'s receipts', all.employees.every((e) => !('submissions' in e)));
+check('a Med Ref cannot ask for a person\'s receipts', (await listOf(U.ana, ana?.employeeId)).s === 403);
+check('a missing person or an impossible month is refused', (await listOf(U.admin, 'abc')).s === 400 && (await listOf(U.admin, ana?.employeeId, '&month=2026-13')).s === 400);
 check('the employee rows add up to the company totals', Math.abs(all.employees.reduce((t, e) => t + e.potentialLoss, 0) - all.totals.potentialLoss) < 0.005);
 check('the largest-loss list has the receipt, with the reason', all.worst[0]?.id === no.id && all.worst[0].reasons.includes('Tax withheld answered No'), JSON.stringify(all.worst));
 check('the monthly figures add up to the totals', Math.abs(all.months.reduce((t, m) => t + m.potentialLoss, 0) - all.totals.potentialLoss) < 0.005 && all.months.every((m) => /^\d{4}-\d{2}$/.test(m.month)));
@@ -82,6 +87,18 @@ const mm = (await call(U.liza, 'GET', '/dashboard/tax-impact')).d;
 const em = mm.employeeMonths;
 check('management gets every listed employee month by month, newest month first', em.employees.length === mm.employees.length && em.months.length >= 1 && [...em.months].sort().reverse().join() === em.months.join(), JSON.stringify(em.months));
 const cellLoss = em.employees.reduce((n, e) => n + Object.values(e.cells).reduce((x, c) => x + c.potentialLoss, 0), 0);
+// Each month of the person with the most problem receipts: the list is that month's, counted in full and never longer than 50.
+const busiest = [...mm.employees].sort((a, b) => b.incomplete - a.incomplete)[0];
+let listed = 0;
+const wrong = [];
+for (const [month, cell] of Object.entries(em.employees.find((x) => x.employeeId === busiest.employeeId).cells)) {
+  const got = (await call(U.liza, 'GET', `/dashboard/tax-impact/receipts?employeeId=${busiest.employeeId}&month=${month}`)).d;
+  listed += got.total;
+  if (got.total !== cell.incomplete || got.items.length !== Math.min(50, cell.incomplete) || !got.items.every((s) => s.date.startsWith(month))) wrong.push(month);
+}
+check('every month lists its own receipts, counted in full, at most 50 at a time', wrong.length === 0 && listed === busiest.incomplete, JSON.stringify({ wrong, listed, of: busiest.incomplete }));
+const wholeList = (await call(U.liza, 'GET', `/dashboard/tax-impact/receipts?employeeId=${busiest.employeeId}`)).d;
+check('the whole period counts them all and lists the newest 50', wholeList.total === busiest.incomplete && wholeList.items.length === Math.min(50, busiest.incomplete));
 check('the months add up to the whole-period loss', Math.abs(cellLoss - mm.employees.reduce((n, e) => n + e.potentialLoss, 0)) < 0.01, cellLoss + '');
 check('a Med Ref gets no month-by-month table of people', (await call(U.ana, 'GET', '/dashboard/tax-impact')).d.employeeMonths.employees.length === 0);
 check('the "only people who need attention" filter narrows the months too', (await call(U.liza, 'GET', '/dashboard/tax-impact?flagged=1')).d.employeeMonths.employees.length <= em.employees.length);

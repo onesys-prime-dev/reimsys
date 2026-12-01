@@ -1,3 +1,4 @@
+import { cut } from './text';
 import { CLASSIFICATIONS, CLASSIFICATION_LABEL, RECEIPT_STATUSES, STATUS_LABEL, type ReceiptStatus } from './receipts';
 
 /**
@@ -23,7 +24,7 @@ export function searchTerms(q: string | null | undefined): string[] {
   const re = /"([^"]*)"|(\S+)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(q))) {
-    const t = trimMarks((m[1] ?? m[2] ?? '').trim()).slice(0, SEARCH_TERM_MAX);
+    const t = cut(trimMarks((m[1] ?? m[2] ?? '').trim()), SEARCH_TERM_MAX);
     if (t && !out.some((x) => x.toLowerCase() === t.toLowerCase())) out.push(t);
   }
   return out.slice(0, SEARCH_MAX_TERMS);

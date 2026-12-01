@@ -1,3 +1,4 @@
+import { cut } from './text';
 import { z } from 'zod';
 import { BATCH_MAX, batchCreateSchema } from './batches';
 import { WEEKDAYS, isTimeOfDay, isTimeZone } from './emailSchedule';
@@ -177,7 +178,7 @@ export function describeCutoffRule(r: CutoffRule, names: { locations?: string[];
 
 /** "Weekly run Pasig · 20 Nov", "... (part 2)". Fits the 80 characters of a batch name. */
 export const cutoffBatchName = (scheduleName: string, cutoffAt: Date, timeZone: string, part = 1) =>
-  `${scheduleName.slice(0, SCHEDULE_NAME_MAX)} · ${shortDate(cutoffAt, timeZone)}${part > 1 ? ` (part ${part})` : ''}`.slice(0, 80);
+  cut(`${cut(scheduleName, SCHEDULE_NAME_MAX)} · ${shortDate(cutoffAt, timeZone)}${part > 1 ? ` (part ${part})` : ''}`, 80);
 
 /** Two switched-on schedules can take the same receipt when their places and people meet (empty means all). The earlier cutoff takes it. */
 export function schedulesOverlap(a: Pick<CutoffRule, 'chargeLocationIds' | 'encoderIds'>, b: Pick<CutoffRule, 'chargeLocationIds' | 'encoderIds'>) {

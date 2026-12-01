@@ -2,14 +2,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { canViewBatches, classificationText, cleanText, fixStepFor, issueLabel, issuesFor, STATUS_LABEL, TRANSACTION_LABEL, VAT_LABEL, type ReceiptAction, type ReturnIssueCode } from '@reimsys/shared';
-import { api, errMsg, fmtDate, fmtDateTime, money, printUrl } from '../api';
+import { ApiError, api, errMsg, fmtDate, fmtDateTime, money, printUrl } from '../api';
 import { useAuth } from '../auth';
 import { BatchPicker } from '../components/BatchPicker';
 import { Comments } from '../components/Comments';
 import { EvidenceViewer } from '../components/EvidenceViewer';
 import { PayDialog } from '../components/PayDialog';
 import type { HistoryItem, ReceiptDetail } from '../types';
-import { Empty, Icon, Modal, StatusPill, useToast } from '../ui';
+import { Empty, Icon, isGone, LoadProblem, Modal, StatusPill, useToast } from '../ui';
 
 const COPY: Record<ReceiptAction, { label: string; icon: string; cls: string; title: string; desc: string; field: string; ok: string }> = {
   withdraw: { label: 'Withdraw', icon: 'undo', cls: '', title: 'Withdraw this receipt', desc: 'It goes back to Draft so you can change it. Checkers will no longer see it until you submit it again.', field: 'Why are you withdrawing it', ok: 'Withdrawn. It is a draft again.' },
@@ -44,8 +44,8 @@ export function ReceiptDetailPage() {
   const q = useQuery({
     queryKey: ['receipt', id],
     queryFn: () => api<{ receipt: ReceiptDetail }>(`/receipts/${id}`),
-    // The document is built in the background, so keep checking until it is ready.
-    refetchInterval: (query) => (query.state.data?.receipt.document?.status === 'pending' ? 1500 : false),
+    // The document is built in the background, so keep checking until it is ready. After a passing failure, ask again.
+    refetchInterval: (query) => (query.state.status === 'error' && !isGone(query.state.error) ? 5000 : query.state.data?.receipt.document?.status === 'pending' ? 1500 : false),
   });
   const history = useQuery({ queryKey: ['history', id], queryFn: () => api<{ items: HistoryItem[] }>(`/receipts/${id}/history`), enabled: q.isSuccess });
   const r = q.data?.receipt;
@@ -67,7 +67,11 @@ export function ReceiptDetailPage() {
       if (v.action === 'request') { qc.removeQueries({ queryKey: ['receipt', id] }); refresh(); nav('/receipts'); return; }
       qc.setQueryData(['receipt', id], d); refresh();
     },
-    onError: (e) => { toast(errMsg(e), 'bad'); setModal(null); refresh(); },
+    onError: (e, v) => {
+      toast(errMsg(e), 'bad'); setModal(null); refresh();
+      // The chosen batch can no longer take it, so nothing was submitted: ask which one now.
+      if (v.action === 'submit' && e instanceof ApiError && (e.code === 'BATCH_NOT_OPEN' || e.code === 'BATCH_FULL')) { qc.invalidateQueries({ queryKey: ['batch-choices'] }); setPickBatch(true); }
+    },
   });
   const del = useMutation({
     mutationFn: () => api(`/receipts/${id}`, { method: 'DELETE' }),
@@ -80,7 +84,9 @@ export function ReceiptDetailPage() {
     onError: (e) => toast(errMsg(e), 'bad'),
   });
 
-  if (q.isError) return <Empty title="Receipt not found">It may have been removed, or you may not have access. <Link to="/receipts" style={{ color: 'var(--accent)' }}>Back to receipts</Link></Empty>;
+  // "Not found" only when the server says so. A receipt already on screen stays there when reading it again fails.
+  if (q.isError && isGone(q.error)) return <Empty title="Receipt not found">It may have been removed, or you may not have access. <Link to="/receipts" style={{ color: 'var(--accent)' }}>Back to receipts</Link></Empty>;
+  if (q.isError && !r) return <LoadProblem what="This receipt" error={q.error} onRetry={() => void q.refetch()} />;
   if (!r || !me) return <div className="empty">Loading…</div>;
 
   // A reviewer must have opened the evidence since the last submission before checking.

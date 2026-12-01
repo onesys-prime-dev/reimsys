@@ -3,7 +3,8 @@ import { useState } from 'react';
 import { fmtCutoff } from '@reimsys/shared';
 import { api, errMsg } from '../api';
 import type { ReceiptDetail } from '../types';
-import { Field, Modal, useToast } from '../ui';
+import { Modal, useToast } from '../ui';
+import { BatchSelect } from './BatchSelect';
 
 interface Choice { id: number; code: string; name: string | null; cutoffAt: string | null; timeZone: string }
 
@@ -35,13 +36,12 @@ export function BatchPicker({ r, onClose }: { r: ReceiptDetail; onClose: () => v
       ) : (
         <>
           <p style={{ marginTop: 0 }}>The batch Accounting will process this receipt with. {r.status === 'draft' ? 'It joins the batch when you submit.' : 'It moves there now.'} Only open batches whose cutoff has not passed are listed.</p>
-          <Field label="Batch">
-            <select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Batch" disabled={!choices.data}>
-              <option value="">No batch</option>
-              {list.map((b) => <option key={b.id} value={b.id}>{b.code}{b.name ? ` · ${b.name}` : ''}{b.cutoffAt ? ` (cutoff ${fmtCutoff(b.cutoffAt, b.timeZone)})` : ''}</option>)}
-              {now && choices.data && !list.some((b) => b.id === now.id) && <option value={now.id} disabled>{now.code} (closed now)</option>}
-            </select>
-          </Field>
+          <div className="q">Batch</div>
+          <BatchSelect value={pick} onChange={setPick} disabled={!choices.data} options={[
+            { value: '', label: 'No batch' },
+            ...list.map((b) => ({ value: String(b.id), label: `${b.code}${b.name ? ` · ${b.name}` : ''}`, sub: b.cutoffAt ? `Cutoff ${fmtCutoff(b.cutoffAt, b.timeZone)}` : undefined })),
+            ...(now && choices.data && !list.some((b) => b.id === now.id) ? [{ value: String(now.id), label: `${now.code} (closed now)`, disabled: true }] : []),
+          ]} />
           {choices.data && !list.length && <p className="muted">There is no open batch right now. Accounting makes them.</p>}
         </>
       )}

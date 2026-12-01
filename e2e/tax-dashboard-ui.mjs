@@ -76,6 +76,8 @@ for (const [label, size] of [['computer', { width: 1366, height: 800 }], ['phone
   await m.locator('[data-testid=ti-employees] .ev-name').first().click();
   await m.waitForSelector('.ev-modal');
   ok('a click on a name opens a window with that person', (await m.locator('.ev-modal .ev-mt').count()) === 1 && (await m.locator('.ev-modal h2').innerText()).length > 2);
+  await m.locator('[data-testid=ev-month]').selectOption(''); // this month may have none yet
+  await m.locator('.ev-modal .ev-r').first().waitFor({ timeout: 8000 }).catch(() => undefined); // the list is fetched when asked for
   ok('it lists their receipts with a problem', (await m.locator('.ev-modal .ev-r').count()) >= 1);
   ok('and fits the screen', (await m.locator('.ev-modal').boundingBox()).y >= 0 && await noSideways(m));
   await m.keyboard.press('Escape'); await m.waitForTimeout(300);

@@ -4,6 +4,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { BULK_MAX, RECEIPT_STATUSES, STATUS_LABEL, TRANSACTION_LABEL, TRANSACTION_TYPES, type ReceiptStatus } from '@reimsys/shared';
 import { ago, api, errMsg, fmtDate, fmtDateTime, money } from '../api';
 import { useAuth } from '../auth';
+import { DraftList, type DraftRow } from '../components/DraftList';
 import type { ReceiptBrief } from '../types';
 import { Empty, Icon, Modal, StatusPill, useToast } from '../ui';
 
@@ -30,18 +31,10 @@ export function ReceiptRow({ r, showEncoder, pick, hideBatch }: { r: ReceiptBrie
 /** Forms that were started and not finished (saved as they were typed). Shown to the person who started them. */
 function UnfinishedForms() {
   const { can } = useAuth();
-  const q = useQuery({ queryKey: ['form-drafts'], enabled: can('receipt.create'), queryFn: () => api<{ drafts: { id: number; receiptId: number | null; vendor: string | null; amount: number | null; updatedAt: string }[] }>('/form-drafts') });
+  const q = useQuery({ queryKey: ['form-drafts'], enabled: can('receipt.create'), queryFn: () => api<{ drafts: DraftRow[] }>('/form-drafts') });
   const list = q.data?.drafts ?? [];
   if (!list.length) return null;
-  return (
-    <div className="callout ok" data-testid="unfinished-forms"><Icon name="info" /><div>
-      <b>{list.length === 1 ? 'You have an unfinished form' : `You have ${list.length} unfinished forms`}</b>
-      {list.slice(0, 3).map((d) => (
-        <span key={d.id} style={{ display: 'block' }}><Link to={d.receiptId ? `/receipts/${d.receiptId}/edit` : `/receipts/new?draft=${d.id}`} style={{ color: 'inherit', textDecoration: 'underline' }}>{d.vendor ?? 'No vendor yet'}{d.amount !== null ? ` · ${money(d.amount)}` : ''}</Link> · saved {fmtDateTime(d.updatedAt)}</span>
-      ))}
-      {list.length > 3 && <span style={{ display: 'block' }}>and {list.length - 3} more in New receipt.</span>}
-    </div></div>
-  );
+  return <DraftList testId="unfinished-forms" title={list.length === 1 ? 'You have an unfinished form' : `You have ${list.length} unfinished forms`} note="These were saved as you typed." drafts={list} />;
 }
 
 export function ReceiptsPage() {
