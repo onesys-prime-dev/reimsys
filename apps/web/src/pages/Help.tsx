@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import { canViewBatches } from '@reimsys/shared';
 import { api, fmtDateTime } from '../api';
 import { useAuth } from '../auth';
 
@@ -67,10 +68,12 @@ export function HelpPage() {
         <><b>Reimbursement details:</b> say whether the invoice is BIR-registered. If it is not, only the date, vendor, address and amount are needed.</>,
         <><b>Invoice details:</b> copy what is on the invoice. Beside the questions that have one, press the small <b>i</b> button to see a sample invoice with the place to look marked. Press outside the picture or <b>Close</b> to go back. The vendor TIN takes numbers only; the dashes are put in for you.</>,
         <><b>VAT details:</b> say whether the invoice is vatable, then the vatable amount, VAT, VAT-exempt amount and discount (write 0 when there is none). Then answer <b>Tax withheld?</b>. With <b>Yes</b> the amounts must add up and you add the withholding rate and amount on the next step. With <b>No</b> the form shows a potential loss in yellow: it is an estimate, not a verified figure.</>,
-        <><b>Reason for spending:</b> say why the money was spent, pick what it was for, and choose where to charge it.</>,
+        <><b>Reason for spending:</b> say why the money was spent, pick what it was for, and choose where to charge it. If Accounting groups receipts into batches, pick the <b>Batch</b> this one belongs to (optional).</>,
         <><b>Proof and review:</b> add the photo or PDF. Press <b>Scan receipt</b> to take the picture with the camera: lay the receipt flat in good light, keep all four corners in view, and wait for the green outline. You can drag the four dots in the editor if the outline is off. Check the summary, then <b>Submit</b>.</>,
       ]} />
       <p>You do not have to finish in one go. What you type is saved as you go, even half filled, so a wrong click or a closed page loses nothing. Come back from <b>New receipt</b> or from the note on <b>Receipts</b> and press <b>Continue</b>; it works from another device too. Photos and PDFs are not part of that and are added again. <b>Start over</b> throws the unfinished form away. You can also press <b>Save draft</b> on the last step. Changed your mind after sending it? Press <b>Withdraw</b> while it is still waiting; it goes back to Draft.</p>
+      <h3>Which batch</h3>
+      <p>Accounting pays receipts in <b>batches</b> (for example one per week or per branch). Choose the batch on the form, or press <b>Choose batch</b> on the receipt. A draft joins it when you submit; a receipt already sent moves straight away. Only open batches whose cutoff has not passed are offered. Once the batch has closed, only Accounting can move the receipt; if it closed before you submitted, your receipt is still sent and you are told.</p>
       <h3>If it comes back</h3>
       <p>A <b>Returned</b> receipt shows what to fix. Each problem has a <b>Fix</b> button that opens the form on the right step. Fix it and send it again. You get a notice and an email whenever something happens to your receipt.</p>
       <h3>Make it look the way you like</h3>
@@ -128,6 +131,36 @@ export function HelpPage() {
     </Guide>,
   );
 
+  if (canViewBatches(can)) guides.push(
+    <Guide key="batches" id="batches" title="Batches: working on a group" intro="A batch puts receipts under one code, such as B-2026-000004, so everyone can find them and work on them together. Each receipt keeps its own status and its own rules.">
+      <Steps items={[
+        <>{can('batch.manage') ? <>Open <Link to="/batches">Batches</Link> and press <b>New batch</b>. The code is given automatically; a name (the branch or the week) is optional.</> : <>Accounting or an administrator makes the batch and tells you its code.</>}</>,
+        <>{can('batch.manage') ? <>Press <b>Add receipts</b> and tick them. Only submitted receipts that are not yet paid or disapproved, and in no other batch, can be added. One batch holds up to 300.</> : <>Open <Link to="/batches">Batches</Link> and type the code, or pick it from the list.</>}</>,
+        <>The batch page shows what is waiting for you. <b>Check</b>, <b>Approve</b> or <b>Pay</b> works on every receipt of the batch at your step at once.</>,
+        <>Checking and approving still need the evidence of each receipt opened first (and the company details confirmed when asked). Any that are not ready are skipped and you see why; nothing is skipped silently.</>,
+        <>Paying a batch records one payment per person, all with the same date, method and proof. Each person gets their usual payment email.</>,
+      ]} />
+      <p>People hear about a batch once, in a summary, instead of once per receipt. A returned or disapproved receipt does not hold up the rest.</p>
+      {can('batch.manage') && <p><b>Close</b> a batch when it is complete so nothing more is added; its receipts carry on as usual. A receipt can be taken out until it is paid. Only an empty batch can be deleted. <b>Export</b> on the batch page downloads its receipts, and Reports can be limited to one batch.</p>}
+      <h3 id="cutoffs">Cutoffs</h3>
+      <p>A batch can have a <b>cutoff</b>: a time at which it takes every matching receipt that is in no other batch, then closes. After that it is worked on like any batch.</p>
+      <ul>
+        {can('batch.schedule') && <li><b>Repeating:</b> under <Link to="/batches?tab=schedules">Batches → Cutoff schedules</Link>, set the days (weekly, or days of the month such as the 15th and the last day), the time, and which receipts it takes. Each schedule keeps one open batch; when it runs, the next one opens by itself.</li>}
+        {can('batch.manage') && <li><b>One batch:</b> tick “Fill and close it automatically” when making a batch, or press <b>Set a cutoff</b> on its page.</li>}
+        <li><b>Which receipts:</b> approved only, or anything in progress (submitted, checked or approved), with the date that counts (approved, submitted, or the receipt date) and, if wanted, only some places or people. Returned and on-hold receipts are never taken.</li>
+        <li><b>Latecomers</b> stay out and go to the next run. <b>Run cutoff now</b> runs it early; that uses up the slot, so a schedule’s next batch gets the following one. <b>Change this cutoff</b> moves one run, for a holiday say.</li>
+        <li>Closing a batch before its cutoff cancels the cutoff. When nothing matched, the batch is not closed empty: a schedule’s batch waits for its next slot.</li>
+        <li>Everyone who makes batches is told once when a cutoff runs, in the bell and by email.</li>
+      </ul>
+      {can('batch.manage') && (
+        <>
+          <h3 id="late">Adding late</h3>
+          <p>A receipt that missed the cutoff can still join that run with <b>Add late</b> on the batch page. A reason is required, the batch stays closed, and the receipt is marked <b>Late</b> with the reason (on the batch, the receipt and in exports). It works while the batch still has something unpaid; once everything in it is paid or disapproved, the batch is final. A receipt sitting in another open batch whose cutoff has not run is moved over in the same step.</p>
+        </>
+      )}
+    </Guide>,
+  );
+
   if (can('user.manage') || can('role.manage') || can('settings.manage') || can('audit.view')) guides.push(
     <Guide key="admin" id="admin" title={can('role.manage') ? 'Super Admin: running the system' : 'Admin: running the system'} intro={can('role.manage') ? 'You look after people, rules and settings. By default the Super Admin cannot check, approve or pay, so no one person can do the whole chain.' : 'You look after people and settings and can see every receipt and report. You cannot change roles, and you cannot check, approve or pay.'}>
       <ul>
@@ -154,6 +187,7 @@ export function HelpPage() {
         {can('review.check') && <a href="#checker">Checker</a>}
         {can('review.decide') && <a href="#approver">Approver</a>}
         {can('payment.mark') && <a href="#accounting">Accounting</a>}
+        {canViewBatches(can) && <a href="#batches">Batches</a>}
         {(can('user.manage') || can('role.manage') || can('settings.manage') || can('audit.view')) && <a href="#admin">Super Admin</a>}
         <a href="#you">Your account</a>
       </nav>
@@ -167,7 +201,7 @@ export function HelpPage() {
           <h3>Finding your way</h3>
           <ul>
             <li>The <b>Dashboard</b> shows what needs you first. The highlighted box is your queue.</li>
-            <li><b>Receipts</b> lists receipts. Use the search, the status buttons and the filters. The footer shows how many there are and their total.</li>
+            <li><b>Receipts</b> lists receipts. Type any words in the search: the vendor, a word from the reason or a comment, the amount (1,284.50 or 1284), a name, the date (2026-11-20), the status, the batch, or a REIM- or PAY- number. Every word must be on the receipt; put words in quotes to keep them together. The status buttons and filters narrow it further. The footer shows how many there are and their total.</li>
             <li>The <b>bell</b> shows what happened. Tap one to open that receipt.</li>
             <li>Photos open in a viewer: scroll or pinch to zoom, drag to move, double-tap to jump in and out.</li>
           </ul>

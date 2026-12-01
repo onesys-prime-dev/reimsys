@@ -156,7 +156,7 @@ Source: the client's current "REIMBURSEMENT FORM" (11 screenshots in `REIMSIS SY
 1. Database fields and shared validation (with unit tests). 2. Wizard form. 3. Checker view. 4. PDF, reports, import/export, emails. 5. Browser tests and docs.
 
 ### Decisions (from the client)
-- **Reimbursement code:** not needed. The client uses it only because Google Forms cannot show past reimbursements. REIMSYS already has history, search and a reference number (the "code") on every receipt, so the question is dropped and no claim grouping is built. One receipt = one reference number.
+- **Reimbursement code:** not needed as a claim number (the client used it only because Google Forms cannot show past reimbursements). One receipt = one reference number. *Superseded on 2026-11-20 for processing:* see **Batches** at the end of this plan.
 - **No BIR invoice:** allowed. The company check is skipped and a written reason is required; the Checker decides.
 - **VAT / withholding maths:** warn only.
 - **Categories:** replaced by Product / Service.
@@ -490,3 +490,209 @@ All items ticked, every browser test green on a clean run, `docs/PLAN.md` and th
 - Rebuilt after the other session's versions were reverted (by choice): **12** `RATE_LIMIT_OFF=1` (development only, ignored in production); **2** Remove photo (file deleted, audit entry, Add/Change/Remove buttons); **3** the retention period, contact and version of the privacy notice are Settings fields (`/api/auth/privacy-info` is public; raising the version makes everyone accept again). Each has API and browser tests, and every test puts back what it changes (the privacy tests restore the settings and the accepting accounts, so they pass when run again and again).
 - `pnpm test:all` (`e2e/run-all.mjs`) runs typecheck, unit tests and every API and browser check in turn. Start the API with `RATE_LIMIT_OFF=1` first.
 - Still open: **I** the live scanner outline (needs the original ticket photo); **H phase 2** archiving old records (needs the rule); **J** Ready to pay was left as it is.
+
+## Batches (2026-11-20)
+
+A **batch** is a code (B-2026-000004, generated) that groups receipts so they can be found and worked on together. It is a label, not a second workflow: each receipt keeps its own status and every rule of the single-receipt steps still applies.
+
+### Decisions
+- **Who makes batches:** Accounting and both admin roles (new permission `batch.manage`). Checkers, Approvers and Accounting open batches to work on them. Med Refs only see the code on their receipt.
+- **People per batch:** one person or several. Paying a batch records **one payment per person**, all with the same date, method and proof file.
+- **Code:** generated, with an optional name (up to 80 characters).
+- **One bad receipt:** does not hold up the rest. A returned or disapproved receipt simply stays behind.
+- **What can go in:** submitted, returned, checked, reserved and approved receipts, in no other batch, up to 300 per batch. Drafts are private to the Med Ref. Paid and disapproved receipts are finished.
+- **Taking out:** allowed until paid. A paid receipt stays, so the batch is a true record of what was paid together. Only an empty batch can be deleted.
+- **Closing:** stops more receipts being added; the receipts carry on as usual. It can be reopened.
+
+### What it does
+- **Check / Approve a batch** runs the normal step on every receipt of the batch waiting for that person. The evidence must still have been opened (and the company details confirmed for BIR invoices), so anything not ready is skipped and listed with its reason.
+- **Pay a batch** checks every receipt first, then records everything in one transaction or nothing.
+- **Notices:** one summary per person (in the bell and by the new editable `batch_update` email) instead of one per receipt. Payments still send the usual one email per payment.
+- **Where it shows:** Batches page (find by code, open/closed), batch page (progress by status, grouped by person, what is waiting for you), Ready to pay (batches with receipts to pay), dashboard (batches waiting for you), receipt page and lists (the code), receipts list (filter `?batchId=`, search by code), exports (Batch column), liquidation reports (batch filter), Help (a Batches guide), audit log (every add, remove, close, check, approve and payment).
+
+### Not done, on purpose
+- **The code is not printed on the reimbursement PDF.** The PDF is made once, at approval, and a receipt can join or leave a batch after that, so a printed code could be wrong.
+- **No batch column in import.** Import makes drafts, and drafts cannot be in a batch.
+
+### Database
+Migration `20261120010000_batches` adds the `batch` table and `receipt.batchId`, `notification.batchId` (additive; rollback in `docs/rollback-batches.sql`). The new table needs the app login's rights: `node scripts/grant-app-user.mjs --yes --admin root` (or the line in `docs/db-grants.sql`). Re-running the seed grants `batch.manage` once.
+
+### Tests
+`packages/shared/test/batches.test.ts`, `e2e/batch-flow.mjs` (API, every role) and `e2e/batch-ui.mjs` (Chrome, computer and phone), both in `e2e/run-all.mjs`.
+
+## Batch cutoffs (plan, 2026-11-20)
+
+A **cutoff** fills a batch automatically at a set time, closes it, and (for a repeating schedule) opens the next one. After the cutoff it is an ordinary batch: its receipts are checked, approved and paid exactly as before. One mechanism serves both kinds: every batch can carry a **cutoff time** and a **fill rule**, and a repeating schedule only makes the next batch with those filled in.
+
+### Decisions
+- **Both kinds:** repeating schedules ("every Friday 5:00 PM") and a one-off cutoff on any batch made by hand.
+- **At the cutoff:** add every matching receipt that is in no batch, close the batch, open the next one, send one summary.
+- **Rules per schedule:** which status, which date counts, optional charge locations and people.
+- **Latecomers:** stay out of any batch, so the next run takes them. They can still be added by hand before that.
+- **Who:** repeating schedules need a new permission `batch.schedule` (Admin and Super Admin by default; roles can be changed in Access). A one-off cutoff on a batch needs `batch.manage` (Accounting and both admins).
+- **What each person may pull in:** "anything in progress" needs `receipt.view_all`. Without it (Accounting by default) only "approved" is offered and the API refuses the other, so nobody fills a batch with receipts they cannot see.
+
+### The fill rule (shared `cutoffRuleSchema`, stored as JSON on the batch and on the schedule)
+| Field | Choices | Notes |
+|---|---|---|
+| `statuses` | `approved` / `in_progress` | In progress = submitted, checked, approved. **Returned and reserved are never pulled in** (they wait on the Med Ref or are on hold on purpose); they can still be added by hand. |
+| `date` | `approved` / `submitted` / `receipt` | Default `approved` for approved-only, `submitted` otherwise. Approved = `decidedAt`. Submitted = `submittedAt`, which resets when a returned receipt is sent again, so one fixed after the cutoff goes to the next run. Receipt = `receiptDate`, which has no time, so "dated on or before the cutoff day". |
+| `chargeLocationIds` | empty = all | |
+| `encoderIds` | empty = everyone | |
+
+Categories are left out: receipts on the current form are Product or Service, not categories.
+
+### Database (migration `20261121010000_batch_cutoffs`, additive; rollback in `docs/rollback-batch-cutoffs.sql`)
+- **New table `batchschedule`:** `id`, `name` (60), `isOn`, `repeat` (`weekly` / `monthly`), `days` (weekly: weekdays such as `5` or `1,5`; monthly: month days such as `15,L`, `L` = last day), `time` (`17:00`), `timeZone` (default from Settings, Asia/Manila), `rule` (JSON text), `lastRunAt`, `lastBatchId`, `lastCount`, `createdById`, timestamps.
+- **New on `batch`:** `cutoffAt` (when it fills), `cutoffRule` (JSON text), `scheduleId` (FK, set null on delete), `part` (default 1; 2, 3 ... for overflow), `cutoffClaimedAt` (a run in progress), `cutoffDoneAt` (the cutoff ran or was cancelled). **A batch is due only when `cutoffAt <= now` and `cutoffDoneAt` is empty.**
+- **Unique `(scheduleId, cutoffAt, part)`:** a schedule can never get two batches for the same slot, whatever retries or a second server do. Hand-made batches have no schedule, so the key does not limit them.
+- Grants for the new table (`docs/db-grants.sql`, `scripts/grant-app-user.mjs`); the seed grants `batch.schedule` once.
+
+### Working out the next cutoff (shared `nextCutoff(schedule, after)`)
+Walks forward day by day in the schedule's time zone (up to 400 days) and returns the first chosen day and time strictly after `after`. Days 29 to 31 in a shorter month mean that month's last day, and are not counted twice when both 30 and 31 are chosen. The local time is turned into a real instant with the zone's offset on that day, checked twice so a daylight-saving change cannot shift it (Manila has none; tested with New York). The screen preview and the worker use the same function, so they always agree.
+
+### The worker (`apps/api/src/lib/cutoffs.ts`, every minute, started in `server.ts` next to the email schedules)
+1. **Keep schedules alive.** Every switched-on schedule without a current batch (one of its batches with no `cutoffDoneAt`) gets one, with the next cutoff after now. This also mends a lost batch.
+2. **Claim each due batch** with one conditional update (`cutoffDoneAt` empty, and `cutoffClaimedAt` empty or older than 10 minutes). Two servers or two ticks cannot both run it. A crash mid-run is picked up again after 10 minutes; every step below is safe to repeat.
+3. **Closed by hand before the cutoff:** the cutoff counts as cancelled (`cutoffDoneAt` set, audit `batch.cutoff_cancelled`), nothing is added, and the schedule moves on to its next batch.
+4. **Fill**, in a transaction holding the batch row lock (as adding by hand does): matching receipts, oldest first, with `batchId IS NULL` and the allowed statuses inside the update itself, so a receipt added by hand at the same moment is never in two batches. Up to 300 per batch; the rest go into **part 2, 3 ...** (same schedule and cutoff, named "... (part 2)", closed and done at once). Nothing is dropped.
+5. **Nothing in it at all** (none matched and none added by hand): a schedule's batch stays open and its cutoff moves to the next slot (renamed to the new date, audit `batch.cutoff_rolled`, a bell note to the schedule's maker, no email). A hand-made batch stays open with its cutoff removed and its maker is told. No empty closed batches pile up.
+6. **Close:** `closedAt` and `cutoffDoneAt` set, claim cleared. **Reopening later never re-runs it**, because `cutoffDoneAt` stays.
+7. **Next batch** for the schedule: the first slot after this cutoff that is still in the future. A server that was down over several slots runs the missed one once, at its own cutoff time, and does not replay every missed week. The unique key makes a second attempt a harmless no-op.
+8. **Tell people once:** a bell note and the new editable `batch_cutoff` email to everyone with `batch.manage`, plus the schedule's maker: "B-2026-000031 · Weekly run Pasig · 20 Nov closed at cutoff: 12 receipts, PHP 34,500.00. Next cutoff Fri 27 Nov, 5:00 PM." Med Refs are not told (they do not see batches).
+9. **Record:** audit as "System (cutoff schedule <name>)": `batch.cutoff_run` on the batch (counts, refs, part batches) and `batch.receipt_added` on each receipt. The schedule's `lastRunAt`, `lastBatchId` and `lastCount` are updated. Open screens refresh through the usual write announcements.
+
+### Run now, move, pause, delete
+- **Run cutoff now** (on the batch, `batch.manage`): steps 2 to 9 at once, recorded as that person. It **uses up that slot**: the next batch gets the slot after the original cutoff, not tomorrow.
+- **Change this cutoff** (one batch only, e.g. a holiday): a new time and/or rule. A time already past asks "Run it now?" and runs only when confirmed.
+- **Editing a schedule** updates its current batch's cutoff and rule (the form says so). A new time already past asks the same question. Closed batches never change.
+- **Pausing a schedule** removes the cutoff from its current batch, which then works as an ordinary batch (it stays linked to the schedule). Switching it on again puts the next cutoff back.
+- **Deleting a schedule:** its current batch is deleted if empty, otherwise it keeps its receipts as an ordinary batch without a cutoff. Past batches keep their history (the schedule link becomes empty).
+- **Deleting a schedule's current batch** is refused: "Pause or delete the schedule instead."
+- **Hand-made batch with a cutoff:** set it when making the batch or later; change or remove it until it has run.
+
+### Late additions
+A receipt that missed the cutoff but should still be in that run (approved at 5:20 PM for a 5:00 PM cutoff, say) can be **added late**.
+
+**Decisions**
+- **How:** an **Add late** button on the batch. The batch stays closed, and each receipt is marked **Late** with its reason.
+- **Until when:** while the batch still has an unfinished receipt (submitted, returned, checked, reserved or approved). Once everything in it is paid or disapproved, the batch is final.
+- **Who:** `batch.manage` (Accounting and both admins). **A reason is required** (up to 300 characters).
+- **Already in another batch:** it is moved in the same step, but only out of a batch that is still open and whose cutoff has not run. The move is recorded on both batches. A receipt in a closed or cut-off batch has to be taken out there first.
+
+**When an addition counts as late.** An addition is late when the batch is closed **or** its cutoff has already run. Both checks are in the one add route, so **reopening a batch is no way around it**: once its cutoff has run, every later addition needs a reason, is marked Late and follows the time limit, open or not. A batch that never had a cutoff and was reopened takes plain additions, as today.
+
+**Rules for each receipt** (the same as adding by hand, plus the late ones):
+- It must be visible to the person and in a status that can be added: submitted, returned, checked, reserved or approved.
+- It must not break the 300 limit. If the batch is full, the message points to its next part or the next run.
+- It is not checked against the batch's fill rule, as with adding by hand. The picker only shows a note, for example "Not approved yet, unlike the rest of this run".
+- Each receipt passes or fails on its own, with its reason, so one bad receipt does not block the others.
+- A receipt added late to a batch that was already paid gets its own payment when it is paid. The pay form shows it as usual.
+
+**Database:** on `receipt`, `batchLateAt` (when it was added late) and `batchLateNote` (the reason). Like `batchId`, these are not part of the receipt's content, so they do not change its version. Both are cleared whenever the receipt leaves the batch (removed, moved, withdrawn).
+
+**API:** `POST /batches/:id/receipts` takes `lateReason`.
+- For a late batch: no reason → `LATE_REASON_REQUIRED`; nothing unfinished left in the batch → `BATCH_FINAL` ("Everything in this batch is paid or finished, so it is final. Add it to the next run.").
+- Closed batches no longer answer `BATCH_CLOSED` when a reason is given.
+- `move: true` allows taking a receipt out of an open, not-yet-cut-off batch in the same transaction.
+- Both batch rows are locked, lower id first, so two moves at once cannot deadlock.
+- `GET /:id` returns `canAddLate`, the late count, and each receipt's late time and reason.
+
+**Recording and telling people:**
+- Audit `batch.receipt_added_late` on the receipt and on the batch, with the reason. A move also writes `batch.receipt_moved` on both batches.
+- One bell note to everyone with `batch.manage` or `payment.mark`, except the person who did it: "2 receipts were added late to B-2026-000031 by Ana: approved 20 minutes after the cutoff."
+- No email; the cutoff summary already went out.
+
+**Screens:**
+- On the batch page, **Add late** shows on a closed or cut-off batch while it still has something unfinished. It opens the same receipt picker as adding, plus:
+  - a required reason box
+  - receipts in an open batch shown with "In B-…, will be moved here"
+- A **Late** chip on each such receipt, with the reason on tap. The batch summary line shows "2 added late".
+- Receipt page: "Batch B-2026-000031 (added late: reason)". Exports: an "Added late" column next to Batch.
+- Help: a "Late additions" paragraph in the Batches guide.
+
+### Overlap
+Two switched-on schedules overlap when their statuses meet and their charge-location and people filters meet (an empty filter means all). It is allowed, since a receipt can only be in one batch and the earlier cutoff takes it, but the schedule list shows "Overlaps with: ..." so it is never a surprise.
+
+### API
+- `/api/batch-schedules` (`batch.schedule`): `GET` (each with plain words, next cutoff, last run, overlaps), `GET /choices` (charge locations, people, default time zone), `POST`, `PATCH /:id` (incl. on/off and `confirmPast`), `DELETE /:id`, `GET /:id/preview` (count and total it would add now).
+- `/api/batches`: `POST /` takes optional `cutoffAt` and `cutoffRule`; `PATCH /:id` takes `cutoffAt` (or null), `cutoffRule`, `confirmPast`; new `POST /:id/cutoff/run`; `GET /:id` adds `cutoff` (time, rule, plain words, schedule, done or not) and `wouldAdd` (count and total, and how many are at steps this person cannot see); `GET /` adds each batch's cutoff time and schedule name (no per-row preview: too heavy for a list).
+- `DELETE /:id` refuses a schedule's current batch (`SCHEDULE_BATCH`). Errors in plain words, as elsewhere.
+
+### Screens
+- **Batches page:** a **Cutoff schedules** tab for `batch.schedule`: name, plain words ("Every Friday at 5:00 PM (Asia/Manila). Takes receipts approved before then, charged to Pasig."), next cutoff, last run (count and link), on/off switch, overlap warning. Form: name; Weekly (weekday chips) or Monthly (day chips 1 to 31 and Last day); time; status, date, charge locations, people; a live plain-words line and "If it ran now: 12 receipts, PHP 34,500.00".
+- **Batch rows:** "Cutoff Fri 20 Nov, 5:00 PM" or "Closed at cutoff", with the schedule name.
+- **Batch page:** a cutoff panel: when, time left, rule in words, "12 receipts (PHP 34,500.00) would be added now (3 at steps you cannot see)", **Run cutoff now** (confirm), **Change this cutoff**, and on hand-made batches **Set / Remove cutoff**.
+- **New batch dialog:** optional "Close automatically at" with the rule (only "approved" when the person lacks `receipt.view_all`).
+- Computer and phone layouts, dark mode. Help: a "Cutoffs" part in the Batches guide.
+
+### Not done, on purpose
+- **No holiday calendar.** Move one cutoff with "Change this cutoff".
+- **No filter by category or type.** Charge location and people cover how runs are split today; more can be added to the rule later without a database change.
+- **The code year** is the year the batch was opened (a batch opened 28 Dec for a 2 Jan cutoff is B-2026-...). Harmless; codes stay unique.
+
+### Tests
+- `packages/shared/test/cutoffs.test.ts`: `nextCutoff` (one and several weekdays, same day before and after the time, 15th and last day, 31st in a 30-day month and in February, leap year, year end, New York daylight-saving days), rule schema and defaults, plain words, overlap, which rules a person may choose.
+- `e2e/batch-cutoff-flow.mjs` (API): a schedule opens a batch; the preview matches; at the cutoff (set in the past by SQL, run by the worker within a minute and by Run now) it fills, closes, opens the next and tells Accounting once; a latecomer goes to the next run; returned and reserved receipts stay out; a receipt in another batch stays there; reopening does not re-run; closing before the cutoff cancels it; an empty run rolls over; 305 matching receipts make part 1 (300) and part 2 (5); two Run now calls at once give one result; a stale claim re-runs without doubles; pause, resume, edit and delete behave as above; the current batch cannot be deleted; Accounting cannot choose "in progress"; Med Ref and Checker get 403 on schedules; audit rows.
+- Late additions, in `e2e/batch-cutoff-flow.mjs`:
+  - no reason → refused; with a reason → added, the batch stays closed, marked Late with the reason
+  - a reopened cut-off batch still needs a reason
+  - a batch with everything paid or disapproved → `BATCH_FINAL`
+  - a full batch → refused with the pointer
+  - a receipt in an open next batch is moved, and the move is recorded on both batches
+  - a receipt in a closed batch is refused
+  - removing or withdrawing it clears the Late mark
+  - two moves of the same receipt at once → it ends up in one batch
+  - Med Ref and Checker → 403
+  - the bell note reaches Accounting once
+  - the Late receipt is payable from the batch, and the export has the column
+- `e2e/batch-cutoff-ui.mjs` (Chrome, computer and phone): make a schedule, see the plain words and preview, Run now, see the closed batch and the next one, add a late receipt with a reason and see the Late chip.
+- `e2e/email-templates.mjs` count 17 to 18; both new tests in `e2e/run-all.mjs`.
+
+### Build order (each step ends with typecheck and its tests)
+1. Shared: rule schema, `nextCutoff`, plain words, overlap, permission, email template; unit tests.
+2. Migration, rollback SQL, grants, seed.
+3. `lib/cutoffs.ts` worker and its start-up.
+4. API routes, including late additions (`batchLateAt` and `batchLateNote` go into step 2's migration); `e2e/batch-cutoff-flow.mjs`.
+5. Screens; `e2e/batch-cutoff-ui.mjs`.
+6. Help, a progress note here, full `run-all` and production build.
+
+### Built (2026-11-20)
+All six steps are done. Code: `packages/shared/src/cutoffs.ts`, `apps/api/src/lib/cutoffs.ts` (worker, started in `server.ts`), `apps/api/src/routes/batchSchedules.ts`, cutoff and late-addition parts of `apps/api/src/routes/batches.ts`, `apps/web/src/components/Cutoffs.tsx`, `apps/web/src/pages/BatchSchedules.tsx`, and the Batches and batch pages. Tests: `packages/shared/test/cutoffs.test.ts` (24), `e2e/batch-cutoff-flow.mjs` (97 checks), `e2e/batch-cutoff-ui.mjs` (computer and phone).
+
+Details settled while building:
+- **Paused schedule:** its open batch stays linked to it, without a cutoff. While paused, the batch can be added to like any batch, or deleted. Switching the schedule on gives the batch its next cutoff back, or opens a new batch if that one was deleted. Slots missed while paused are skipped.
+- **A slot is never used twice.** `lastSlotAt` only moves forward, so switching on or editing after an early **Run now** never reuses the slot that run used up.
+- **Changing a schedule** works out this run's cutoff from the last slot used. If that time has passed, the answer is `CUTOFF_PAST` and nothing is saved until the person picks **Run it now** or **Skip to the next one**.
+- **Change this cutoff** can change the rule as well as the time. A schedule's batch keeps its date-based name in step, unless someone renamed it.
+- **Closing a schedule's batch before its cutoff** cancels that cutoff for good (`cutoffAt` empty, `cutoffDoneAt` set) and the schedule opens its next batch at once. Closing a hand-made batch early just removes its cutoff.
+- **Parts** point at the first batch of their run (`partOfId`). A batch with parts is never deleted.
+- **Times** in the forms are read in the system time zone (Settings), whatever the computer's clock says.
+
+Found and fixed on the way:
+- `data:clear` reset the code counters without emptying the batch table, so the next batch after a clear would have reused an old code. It now clears batches too and keeps the cutoff schedules.
+- On MySQL, deleting a batch while checking for its parts in the same statement fails. The check is now done first.
+- On a phone, the tags beside a receipt on the batch page squeezed its details. They now sit on their own line.
+- The "If it ran now" count showed the old number for a moment after the rule changed. It now says "Counting…" until the new number is in.
+- Inputs of type time, search and date-and-time had no styling; they now look like the other inputs.
+
+
+## Client requests (2026-11-27)
+
+### A Med Ref chooses the batch of their receipt
+Asked for: when going back to an encoded receipt, put it in the intended batch.
+- **Where:** a **Batch** field on the form (Reason for spending step) and **Choose batch / Change batch** on the receipt page, for the Med Ref who encoded it, until it is paid or disapproved.
+- **Which batches:** open ones whose cutoff has not run and is not running (`GET /receipts/batch-choices`). Accounting and the admins still make the batches.
+- **A draft** keeps the choice in `receipt.wantBatchId` (drafts are private, so it is not in the batch yet) and joins on submit. If the batch closed or filled meanwhile, the receipt is still submitted, and the Med Ref gets a bell notice saying it did not join and why. The batch page shows Accounting how many drafts are waiting to join.
+- **A submitted receipt** moves at once (`PUT /receipts/:id/batch`), with both batch rows locked as in late additions. Once its batch is closed or cut off, only Accounting can move it.
+- **Withdrawing** keeps the batch as the draft's choice while that batch is still open, so it rejoins when sent again.
+- Migration `20261127010000_batch_choice` (additive; rollback in `docs/rollback-batch-choice.sql`).
+
+### Search with any word
+Asked for: open a specific reimbursement from any hint or word.
+- Every word typed must be found somewhere on the receipt; "quoted words" stay together (`packages/shared/src/search.ts`).
+- **Searched:** vendor, reference, description, invoice no., TIN, vendor address, reason for spending, the "other" classification, notes (check, decision, return, short payment, late reason), comments, encoder, where to charge, category, batch code and name, REIM- and PAY- numbers. Also status, type and classification words; an amount (1,284.50 exactly, 1284 for the whole peso); and a date (2026-11-20).
+- The list, its export and the reports share it, always within what the person may see (drafts stay private).
+
+### Tests
+`packages/shared/test/search.test.ts`, `e2e/search-batch-choice-flow.mjs` (API), `e2e/search-batch-choice-ui.mjs` (Chrome, computer and phone), both in `run-all`. Help and the Word guide (Section 2 "Finding your way", Section 4 "Which batch", Start here) are updated.
