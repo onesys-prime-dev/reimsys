@@ -221,7 +221,8 @@ receiptsRouter.post('/:id/evidence', requirePerm('receipt.create'), uploadLimite
   const r = await loadVisible(req.auth!, idParam(req.params.id));
   assertOwner(req.auth!, r);
   if (!canEditReceipt(r.status as ReceiptStatus)) throw conflict('Evidence is locked while this receipt is in review.', 'INVALID_STATE');
-  let files = (req.files as Express.Multer.File[]) ?? [];
+  // Checked, not assumed: what arrives with a request is only treated as a list when it is one.
+  let files = Array.isArray(req.files) ? req.files : [];
   if (!files.length) throw badRequest('Choose at least one file.');
   const existing = await prisma.receiptEvidence.findMany({ where: { receiptId: r.id, deletedAt: null } });
   // The page is sending again after an answer that never came: what already arrived is left as it is, not refused as a second copy.
