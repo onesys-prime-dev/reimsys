@@ -3,7 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { categorySchema, type ReceiptStatus } from '@reimsys/shared';
 import { prisma } from '../db.js';
 import { audit } from '../lib/audit.js';
-import { badRequest, conflict, notFound } from '../lib/errors.js';
+import { badRequest, conflict, forbidden, notFound } from '../lib/errors.js';
 import { config } from '../config.js';
 import { queueEmail } from '../lib/email.js';
 import { renderEmail } from '../lib/emailTemplates.js';
@@ -13,7 +13,7 @@ import { sendReminders } from '../lib/reminders.js';
 import { enqueue } from '../lib/jobs.js';
 import { dateOnly, receiptBrief, receiptInclude, visibleWhere } from '../lib/receipts.js';
 import { requireAuth, requirePerm } from '../middleware/auth.js';
-import { byEmployee, byEmployeeMonth, byMonth, impactRows, seesEveryone, totalsOf } from '../lib/taxReport.js';
+import { byEmployee, byEmployeeMonth, byMonth, impactRows, problemReceipts, seesEveryone, totalsOf } from '../lib/taxReport.js';
 import { getSettings } from '../lib/appSettings.js';
 import { dayParam, intParam, pageParam } from '../lib/query.js';
 
@@ -139,6 +139,7 @@ dashboardRouter.get('/tax-impact', async (req, res) => {
   const pickedRows = everyone.filter((r) => (!employeeId || r.employeeId === employeeId) && (!flaggedIds || flaggedIds.has(r.employeeId)));
   const rows = Object.assign(pickedRows, { truncated: (everyone as { truncated?: boolean }).truncated });
   const worst = rows.filter((r) => r.potentialLoss > 0 || r.reasons.length).sort((a, b) => b.potentialLoss - a.potentialLoss).slice(0, 10);
+  const employees = all ? byEmployee(rows) : [];
   res.json({
     scope: all ? 'all' : 'own',
     people,
@@ -149,9 +150,20 @@ dashboardRouter.get('/tax-impact', async (req, res) => {
     truncated: (rows as { truncated?: boolean }).truncated === true,
     months: byMonth(rows),
     worst,
-    employees: all ? byEmployee(rows) : [],
-    employeeMonths: all ? byEmployeeMonth(rows, byEmployee(rows)) : { months: [], employees: [] },
+    employees,
+    employeeMonths: all ? byEmployeeMonth(rows, employees) : { months: [], employees: [] },
   });
+});
+
+/** The receipts with a problem of one person, asked for when their window is opened: one month, or the whole period. Management only. */
+dashboardRouter.get('/tax-impact/receipts', async (req, res) => {
+  const auth = req.auth!;
+  if (!seesEveryone(auth)) throw forbidden();
+  const employeeId = intParam(req.query.employeeId);
+  if (!employeeId) throw badRequest('Choose a person.', 'VALIDATION');
+  const month = typeof req.query.month === 'string' ? req.query.month : '';
+  if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw badRequest('That is not a month.', 'VALIDATION');
+  res.json(problemReceipts(await impactRows(auth, { from: dayParam(req.query.from), to: dayParam(req.query.to), employeeId }), month || undefined));
 });
 
 /* ---------- email log (admin) ---------- */

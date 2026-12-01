@@ -70,18 +70,16 @@ export function totalsOf(rows: ImpactRow[]) {
   };
 }
 
-/** How many receipts with a problem are listed for one person in one month. The counts beside the list are always complete. */
-const SHOWN_PER_MONTH = 50;
+/** How many receipts with a problem are listed at once for one person. The total is always given beside them. */
+const SHOWN = 50;
 
-/** The newest few of every month (rows arrive newest first), so an old month is never listed as empty just because newer ones filled the list. */
-function newestEachMonth(rows: ImpactRow[], each: number): ImpactRow[] {
-  const taken = new Map<string, number>();
-  return rows.filter((r) => {
-    const month = r.date.slice(0, 7);
-    const n = (taken.get(month) ?? 0) + 1;
-    taken.set(month, n);
-    return n <= each;
-  });
+/** One person's receipts with a problem, in one month or the whole period: how many there are, and the newest of them (rows arrive newest first). */
+export function problemReceipts(rows: ImpactRow[], month?: string) {
+  const issues = rows.filter((r) => r.reasons.length && (!month || r.date.startsWith(month)));
+  return {
+    total: issues.length,
+    items: issues.slice(0, SHOWN).map((r) => ({ id: r.id, refNo: r.refNo, vendor: r.vendor, date: r.date, potentialLoss: r.potentialLoss, reasons: r.reasons, calc: r.calc })),
+  };
 }
 
 export function byEmployee(rows: ImpactRow[]) {
@@ -95,7 +93,6 @@ export function byEmployee(rows: ImpactRow[]) {
       potentialLoss: t.potentialLoss, potentialSavings: t.potentialSavings,
       // The same kind of problem keeps coming back: three or more flagged receipts.
       recurring: issues.length >= 3,
-      submissions: newestEachMonth(issues, SHOWN_PER_MONTH).map((r) => ({ id: r.id, refNo: r.refNo, vendor: r.vendor, date: r.date, potentialLoss: r.potentialLoss, reasons: r.reasons, calc: r.calc })),
     };
   }).filter((e) => e.incomplete > 0 || e.potentialSavings > 0).sort((a, b) => b.potentialLoss - a.potentialLoss || b.incomplete - a.incomplete);
 }
