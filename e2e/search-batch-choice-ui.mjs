@@ -63,6 +63,17 @@ ok('the batch field shows her choice', (await ana.locator('select[aria-label=Bat
 ok('and says it joins when she submits', await ana.locator('text=It joins the batch when you submit.').isVisible());
 await shot(ana, 'form-batch');
 
+console.log('\nThe review before submitting states the address and the batch');
+const reviewNow = async () => { await ana.click('.card button:has-text("Next")'); await ana.waitForSelector('.review'); return ana.locator('.review').innerText(); };
+const shown = await reviewNow();
+ok('the review lists the vendor address', /Vendor address\s+Test Street, Test City/.test(shown), shown);
+ok('and the chosen batch, by code and name', shown.includes(`${batch.code} · Pasig week ${word}`), shown);
+await shot(ana, 'review');
+await ana.getByRole('button', { name: 'Back', exact: true }).click();
+await ana.selectOption('select[aria-label=Batch]', '');
+const without = await reviewNow();
+ok('choosing no batch shows "No batch"', /Batch\s+No batch/.test(without), without);
+
 console.log('\nSubmitting puts it in the batch');
 await ana.goto(`/receipts/${D.id}`);
 await ana.click('.actionbar button:has-text("Submit for checking"), button:has-text("Submit for checking")');

@@ -101,6 +101,7 @@ ok('last step is proof and review', (await stepTitle(p)) === 'Proof and review')
 const review = await p.locator('.review').innerText();
 ok('the review lists the answers', /UI Form Pharmacy/.test(review) && /SI-/.test(review) && /Vatable/.test(review) && /2%/.test(review));
 ok('and shows the potential savings', /Potential savings/.test(review));
+ok('and the vendor address, and that no batch was chosen', /Vendor address\s+Mandaue City, Cebu/.test(review) && /Batch\s+No batch/.test(review), review);
 await shot(p, '4-step-review');
 await p.click('button:has-text("Submit for checking")');
 ok('cannot submit without evidence', (await errs(p)).some((t) => /photo or PDF/.test(t)));

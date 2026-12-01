@@ -150,6 +150,10 @@ export function ReceiptFormPage() {
   // In a batch that is closed or cut off: only Accounting can move it now.
   const stuckIn = rec?.batch && batchChoices.data && !choosable.some((b) => b.id === rec.batch!.id) ? rec.batch : null;
   const wantGone = rec?.wantBatch && batchChoices.data && !choosable.some((b) => b.id === rec.wantBatch!.id) ? rec.wantBatch : null;
+  // The batch as the review at the end states it.
+  const batchName = (b: { code: string; name?: string | null }) => `${b.code}${b.name ? ` · ${b.name}` : ''}`;
+  const picked = choosable.find((b) => String(b.id) === batchValue) ?? [rec?.wantBatch, rec?.batch].find((b) => b && String(b.id) === batchValue);
+  const batchReview = stuckIn ? batchName(stuckIn) : !batchValue ? 'No batch' : !picked ? '-' : wantGone && String(wantGone.id) === batchValue ? `${wantGone.code} (closed now: choose another)` : batchName(picked);
 
   const untouched = useMemo(() => (rec ? fromReceipt(rec) : EMPTY), [rec]);
   // What is typed is saved on the server as it goes, even half filled, so a wrong exit loses nothing.
@@ -569,6 +573,7 @@ export function ReceiptFormPage() {
                 <div className="review">
                   {inv('BIR-registered invoice', f.bir === 'yes' ? 'Yes' : f.bir === 'no' ? 'No' : '-')}
                   {inv('Vendor', f.payee || '-')}
+                  {inv('Vendor address', f.vendorAddress || '-')}
                   {inv(f.bir === 'yes' ? 'Invoice no. · date' : 'Date', f.bir === 'yes' ? `${f.invoiceNo || '-'} · ${f.date || '-'}` : f.date || '-')}
                   {f.vendorTin && inv('Vendor TIN', f.vendorTin)}
                   {f.bir === 'yes' && inv('Invoice under the company', f.underCo === 'yes' ? 'Yes' : f.underCo === 'no' ? 'No' : '-')}
@@ -578,6 +583,7 @@ export function ReceiptFormPage() {
                   {inv('Gross amount', money(f.amount))}
                   {f.bir === 'yes' && inv('VAT', `${f.vatType ? VAT_LABEL[f.vatType] : '-'} · vatable ${money(f.vatable)} · VAT ${money(f.vat)} · VAT-exempt ${money(f.vatExempt)} · discount ${money(f.discount)}`)}
                   {inv('Where to charge', (charges.data?.locations ?? []).find((c) => String(c.id) === f.chargeLocationId)?.name ?? rec?.form.chargeLocation?.name ?? '-')}
+                  {encodes && inv('Batch', batchReview)}
                   {impact?.computable && impact.difference > 0 && f.withheld !== '' && inv(f.withheld === 'no' ? 'Potential loss' : 'Potential savings', peso(impact.difference))}
                   {f.bir === 'yes' && rules.askWithholding && inv('Tax withheld', f.withheld === 'yes' ? `${f.whtRate || '-'}% · ${money(f.whtAmount)}` : f.withheld === 'no' ? 'None' : '-')}
                 </div>
