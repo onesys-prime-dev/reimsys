@@ -34,11 +34,13 @@ interface FormState {
   withheld: '' | 'yes' | 'no'; whtRate: string; whtAmount: string;
   description: string;
   chargeLocationId: string;
+  /** The batch picked here: '' = left as the receipt has it, 'none' = No batch, otherwise the batch's id. */
+  batch: string;
 }
 const EMPTY: FormState = {
   bir: '', underCo: '', seenCompany: false, seenTin: false, seenAddress: false, spendReason: '', classification: '', classificationOther: '', date: todayIso(), invoiceNo: '', payee: '', vendorAddress: '', vendorTin: '', amount: '',
   type: '', vatType: '', vatable: '', vat: '', vatExempt: '', discount: '', withheld: '', whtRate: '', whtAmount: '', description: '',
-  chargeLocationId: '',
+  chargeLocationId: '', batch: '',
 };
 
 type StepId = 'bir' | 'underco' | 'company' | 'invoice' | 'vat' | 'wht' | 'spend' | 'evidence';
@@ -69,6 +71,7 @@ const fromReceipt = (r: ReceiptDetail): FormState => {
     chargeLocationId: x.chargeLocation ? String(x.chargeLocation.id) : '',
    
     withheld: yn(x.withheld), whtRate: n(x.whtRate), whtAmount: n(x.whtAmount), description: r.description ?? '',
+    batch: '',
   };
 };
 
@@ -145,15 +148,16 @@ export function ReceiptFormPage() {
   const batchChoices = useQuery({ queryKey: ['batch-choices'], enabled: encodes, queryFn: () => api<{ batches: { id: number; code: string; name: string | null; cutoffAt: string | null; timeZone: string }[] }>('/receipts/batch-choices') });
   const choosable = batchChoices.data?.batches ?? [];
   const batchNow = rec ? String(rec.wantBatch?.id ?? rec.batch?.id ?? '') : '';
-  const [batchPick, setBatchPick] = useState<string | null>(null);
-  const batchValue = batchPick ?? batchNow;
+  const batchValue = f.batch === '' ? batchNow : f.batch === 'none' ? '' : f.batch;
   // In a batch that is closed or cut off: only Accounting can move it now.
   const stuckIn = rec?.batch && batchChoices.data && !choosable.some((b) => b.id === rec.batch!.id) ? rec.batch : null;
   const wantGone = rec?.wantBatch && batchChoices.data && !choosable.some((b) => b.id === rec.wantBatch!.id) ? rec.wantBatch : null;
+  // A batch picked on this form (perhaps before a refresh) that has since closed or been cut off.
+  const pickGone = !!batchChoices.data && f.batch !== '' && f.batch !== 'none' && f.batch !== String(wantGone?.id ?? '') && !choosable.some((b) => String(b.id) === f.batch);
   // The batch as the review at the end states it.
   const batchName = (b: { code: string; name?: string | null }) => `${b.code}${b.name ? ` · ${b.name}` : ''}`;
   const picked = choosable.find((b) => String(b.id) === batchValue) ?? [rec?.wantBatch, rec?.batch].find((b) => b && String(b.id) === batchValue);
-  const batchReview = stuckIn ? batchName(stuckIn) : !batchValue ? 'No batch' : !picked ? '-' : wantGone && String(wantGone.id) === batchValue ? `${wantGone.code} (closed now: choose another)` : batchName(picked);
+  const batchReview = stuckIn ? batchName(stuckIn) : !batchValue ? 'No batch' : pickGone ? 'The batch you chose has closed: choose another' : !picked ? '-' : wantGone && String(wantGone.id) === batchValue ? `${wantGone.code} (closed now: choose another)` : batchName(picked);
 
   const untouched = useMemo(() => (rec ? fromReceipt(rec) : EMPTY), [rec]);
   // What is typed is saved on the server as it goes, even half filled, so a wrong exit loses nothing.
@@ -172,7 +176,8 @@ export function ReceiptFormPage() {
         const mine = list.drafts.find((d) => d.receiptId === rec.id);
         if (mine && Date.parse(mine.updatedAt) > Date.parse(rec.updatedAt)) {
           const d = await api<{ draft: DraftFull }>(`/form-drafts/${mine.id}`);
-          const s = { ...EMPTY, ...d.draft.data };
+          // Built on the saved receipt, so the answers stay in its order: "unchanged" is told by comparing the two as text.
+          const s = { ...saved, ...d.draft.data };
           if (JSON.stringify(s) !== JSON.stringify(saved)) {
             if (!alive) return;
             setF(s); if (!wantedStep) setStepIx(d.draft.step); sync.adopt(d.draft.id, s, d.draft.step); setRestoredAt(Date.parse(d.draft.updatedAt)); setReady(true);
@@ -343,8 +348,8 @@ export function ReceiptFormPage() {
         up.warnings.forEach((w) => toast(w));
       }
       // The chosen batch is saved before submitting, so a draft joins it as it is sent.
-      if (batchPick !== null && batchPick !== batchNow) {
-        try { current = (await api<{ receipt: ReceiptDetail }>(`/receipts/${current!.id}/batch`, { method: 'PUT', body: { batchId: batchPick ? Number(batchPick) : null } })).receipt; }
+      if (f.batch !== '' && !stuckIn && batchValue !== batchNow) {
+        try { current = (await api<{ receipt: ReceiptDetail }>(`/receipts/${current!.id}/batch`, { method: 'PUT', body: { batchId: batchValue ? Number(batchValue) : null } })).receipt; }
         catch (err) { toast(`The batch was not changed: ${errMsg(err)}`, 'bad'); }
       }
       if (andSubmit) current = (await api<{ receipt: ReceiptDetail }>(`/receipts/${current!.id}/submit`, { method: 'POST', body: { version: current!.version } })).receipt;
@@ -526,10 +531,11 @@ export function ReceiptFormPage() {
                 </Field>
               ) : (
                 <Field label="Batch" hint="Optional" className="full">
-                  <select value={batchValue} disabled={!batchChoices.data} aria-label="Batch" onChange={(ev) => setBatchPick(ev.target.value)}>
+                  <select value={batchValue} disabled={!batchChoices.data} aria-label="Batch" onChange={(ev) => set('batch', ev.target.value === batchNow ? '' : ev.target.value || 'none')}>
                     <option value="">No batch</option>
                     {choosable.map((b) => <option key={b.id} value={b.id}>{b.code}{b.name ? ` · ${b.name}` : ''}{b.cutoffAt ? ` (cutoff ${fmtCutoff(b.cutoffAt, b.timeZone)})` : ''}</option>)}
                     {wantGone && <option value={wantGone.id} disabled>{wantGone.code} (closed now: choose another)</option>}
+                    {pickGone && <option value={f.batch} disabled>The batch you chose has closed: choose another</option>}
                   </select>
                   <small className="muted">The batch Accounting will process it with.{batchValue ? (rec && rec.status !== 'draft' ? ' It moves there when you save.' : ' It joins the batch when you submit.') : ''}</small>
                 </Field>
