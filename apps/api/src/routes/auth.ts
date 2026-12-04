@@ -88,6 +88,9 @@ authRouter.post('/reset', linkLimiter, async (req, res) => {
 /** A real password hash nobody knows, checked when the account does not exist so a wrong guess takes the same time either way. */
 const DUMMY_HASH = hashPassword('not-a-real-password-' + Math.random());
 
+/** How long a counted sign-in try is taken to be still running. Comparing a password takes well under a second. */
+const STILL_COMPARING_MS = 30_000;
+
 authRouter.post('/login', loginLimiter, async (req, res) => {
   const { email, password } = loginSchema.parse(req.body);
   const now = new Date();
@@ -105,19 +108,36 @@ authRouter.post('/login', loginLimiter, async (req, res) => {
     await verifyPassword(await DUMMY_HASH, password);
     return reject(`failed to sign in as ${email}`, user?.id);
   }
-  if (user.lockedUntil && user.lockedUntil > now) {
-    const mins = Math.ceil((user.lockedUntil.getTime() - now.getTime()) / 60000);
-    throw new HttpError(423, 'LOCKED', `This account is locked. Try again in ${mins} minute${mins === 1 ? '' : 's'} or ask an administrator.`);
+  const locked = (until: Date) => {
+    const mins = Math.max(1, Math.ceil((until.getTime() - now.getTime()) / 60000));
+    return new HttpError(423, 'LOCKED', `This account is locked. Try again in ${mins} minute${mins === 1 ? '' : 's'} or ask an administrator.`);
+  };
+  if (user.lockedUntil && user.lockedUntil > now) throw locked(user.lockedUntil);
+
+  /** Locks the account once its tries are used up. Only the request that does it writes it down. */
+  const lock = async () => {
+    const until = new Date(now.getTime() + config.lockMinutes * 60000);
+    const done = await prisma.user.updateMany({ where: { id: user.id, failedAttempts: { gte: config.maxFailedAttempts } }, data: { failedAttempts: 0, lockedUntil: until } });
+    if (done.count) await audit(req, { action: 'auth.locked', entityType: 'user', entityId: user.id, summary: "account locked after repeated failures", actor: { id: user.id, name: user.name } });
+    return until;
+  };
+  // A try is counted before the password is looked at, in one step in the database, so guesses sent all at once cannot each see the same count.
+  const counted = await prisma.user.updateMany({
+    where: { id: user.id, failedAttempts: { lt: config.maxFailedAttempts }, OR: [{ lockedUntil: null }, { lockedUntil: { lte: now } }] },
+    data: { failedAttempts: { increment: 1 } },
+  });
+  if (!counted.count) {
+    const seen = await prisma.user.findUniqueOrThrow({ where: { id: user.id }, select: { lockedUntil: true, updatedAt: true } });
+    if (seen.lockedUntil && seen.lockedUntil > now) throw locked(seen.lockedUntil);
+    // The tries are all taken but nothing has locked it: they are still being compared, and may be right. This one is only asked to wait.
+    if (now.getTime() - seen.updatedAt.getTime() < STILL_COMPARING_MS) throw new HttpError(423, 'LOCKED', 'Too many sign-in tries at once. Try again in a moment.');
+    // They never finished (the server stopped meanwhile), so the account is locked as if they had failed; the lock runs out by itself.
+    throw locked(await lock());
   }
+
   const ok = await verifyPassword(user.passwordHash, password);
   if (!ok) {
-    const attempts = user.failedAttempts + 1;
-    const lock = attempts >= config.maxFailedAttempts;
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { failedAttempts: lock ? 0 : attempts, lockedUntil: lock ? new Date(now.getTime() + config.lockMinutes * 60000) : null },
-    });
-    if (lock) await audit(req, { action: 'auth.locked', entityType: 'user', entityId: user.id, summary: "account locked after repeated failures", actor: { id: user.id, name: user.name } });
+    await lock();
     return reject(`failed to sign in as ${email}`, user.id);
   }
 

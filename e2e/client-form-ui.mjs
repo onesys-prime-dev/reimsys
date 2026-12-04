@@ -1,7 +1,7 @@
 // Drives the reimbursement form wizard in a real browser, then the Checker's confirmation. Needs the API (4000) and web app (5173).
 // Usage: node e2e/client-form-ui.mjs [screenshot-dir]
 import { chromium } from 'playwright';
-import { completeLastPage, chooseCharge, pastCode } from './form-helpers.mjs';
+import { completeLastPage, chooseCharge, ensureBatch, pastCode } from './form-helpers.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -39,6 +39,7 @@ const errs = (p) => p.locator('.err').allInnerTexts();
 console.log('Med Ref fills in the form');
 const ana = await open('ana.reyes@example.com');
 const p = ana.page;
+await ensureBatch(p);
 await p.goto('/receipts/new');
 await p.waitForSelector('.steps');
 const asked = () => p.locator('.card .form .q').allInnerTexts();
@@ -107,7 +108,7 @@ ok('last step is proof and review', (await stepTitle(p)) === 'Proof and review')
 const review = await p.locator('.review').innerText();
 ok('the review lists the answers', /UI Form Pharmacy/.test(review) && /SI-/.test(review) && /Vatable/.test(review) && /2%/.test(review));
 ok('and shows the potential savings', /Potential savings/.test(review));
-ok('and the vendor address, and that it starts as a new reimbursement code', /Vendor address\s+Mandaue City, Cebu/.test(review) && /Reimbursement code \(batch\)\s+New \(no batch yet\)/.test(review), review);
+ok('and the vendor address, and the batch it will join', /Vendor address\s+Mandaue City, Cebu/.test(review) && /Reimbursement code \(batch\)\s+B-\d{4}-\d{6}/.test(review), review);
 await shot(p, '4-step-review');
 await p.click('button:has-text("Submit for checking")');
 ok('cannot submit without evidence', (await errs(p)).some((t) => /photo or PDF/.test(t)));
@@ -140,7 +141,7 @@ await next(p);
 ok('then the reason for spending', (await stepTitle(p)) === 'Reason for spending');
 await next(p);
 ok('the reason, a classification and where to charge are required, all on this page', (await errs(p)).length === 3 && (await errs(p)).some((t) => /where to charge/i.test(t)));
-ok('where to charge is a list on the reason page, as in the client form', (await p.getByLabel('Choose where to charge').count()) === 1);
+ok('where to charge is chosen on the reason page, as in the client form', (await p.getByRole('combobox', { name: 'Hospital or company' }).count()) === 1);
 ok('all ten classifications are offered', (await p.getByRole('radio').count()) === 10);
 await shot(p, '1b-step-spend');
 ok('the classifications are in the same order as the client form', (await p.getByRole('radio').allInnerTexts()).map((t) => t.trim()).join(' | ') === 'Fuel | Meal - Personal | Meeting, Seminar, or Convention | Notarial | Parking | Printing or Photocopying | Representation - Meal | Representation - Recreation | Transportation | Other:');

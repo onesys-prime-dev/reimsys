@@ -53,9 +53,10 @@ export function ReadyToPayPage() {
         {q.data && <div className="muted" style={{ textAlign: 'right' }}><b style={{ display: 'block', fontSize: '1.3rem', color: 'var(--ink)' }}>{money(q.data.totals.total)}</b>{q.data.totals.count} receipt{q.data.totals.count === 1 ? '' : 's'}</div>}
       </div>
       <ExportPayments />
+      {(q.data?.waitingForClose ?? 0) > 0 && <div className="callout" data-testid="waiting-for-close"><Icon name="info" /><div><b>{q.data!.waitingForClose} approved receipt{q.data!.waitingForClose === 1 ? ' is' : 's are'} not here yet</b><span>Their batches are still open. They appear when each Med Ref closes theirs.</span></div></div>}
       {(q.data?.batches.length ?? 0) > 0 && (
         <section className="card" style={{ marginBottom: 16 }} aria-label="Batches to pay">
-          <div className="card-h"><h2>Batches</h2><small>Pay every approved receipt of a batch at once, one payment per person</small></div>
+          <div className="card-h"><h2>Batches</h2><small>Closed batches with approved receipts: pay all of one at once</small></div>
           {q.data!.batches.map((b) => (
             <Link key={b.id} className="rep-row" to={`/batches/${b.id}`} style={{ color: 'inherit', textDecoration: 'none' }}>
               <span><b>{b.code}</b>{b.name ? ` · ${b.name}` : ''}<small className="muted" style={{ display: 'block' }}>{b.count} receipt{b.count === 1 ? '' : 's'} · {b.people} {b.people === 1 ? 'person' : 'people'}</small></span>
@@ -65,7 +66,7 @@ export function ReadyToPayPage() {
         </section>
       )}
       {!q.data && <div className="empty">Loading…</div>}
-      {q.data && !groups.length && <Empty title="Nothing to pay">Every approved receipt has been paid.</Empty>}
+      {q.data && !groups.length && <Empty title="Nothing to pay">{q.data.waitingForClose ? 'What is approved is waiting for its batch to be closed.' : 'Every approved receipt has been paid.'}</Empty>}
       {groups.length > 0 && (
       <section className="card tcard">
       <div className="panel-body">

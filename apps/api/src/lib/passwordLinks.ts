@@ -7,10 +7,13 @@ import { newToken, sha256 } from './password.js';
 export const RESET_MINUTES = 60;
 export const INVITE_HOURS = 72;
 
+/** Ends every link not used yet: the password they were for choosing has been set another way, or a newer link replaces them. */
+export const cancelPasswordLinks = (userId: number) => prisma.passwordToken.updateMany({ where: { userId, usedAt: null }, data: { usedAt: new Date() } });
+
 /** Makes a one-time link token. Any older unused link for the same person is cancelled, so only the newest one works. */
 async function makeToken(userId: number, purpose: 'reset' | 'invite', ttlMs: number) {
   const token = newToken();
-  await prisma.passwordToken.updateMany({ where: { userId, usedAt: null }, data: { usedAt: new Date() } });
+  await cancelPasswordLinks(userId);
   await prisma.passwordToken.create({ data: { userId, purpose, tokenHash: sha256(token), expiresAt: new Date(Date.now() + ttlMs) } });
   return token;
 }

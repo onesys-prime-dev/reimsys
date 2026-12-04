@@ -7,12 +7,11 @@ import {
   cut, EVIDENCE_MAX_BYTES, EVIDENCE_MAX_FILES, TRANSITIONS, actionBodySchema, listQuerySchema, makeReceiptSchema, vatChecks, isCompleteTin,
   type ReceiptAction, type ReceiptStatus, canEditReceipt, transitionFor, bulkSchema, commentSchema,
   cleanFormData, VAT_LABEL, classificationText, issuesText, issuesFor, joinIssues, fixStepFor, RETURN_ISSUE_CODES, type ReturnIssueCode,
-  batchChoiceSchema, canAddToBatch, isLateBatch,
+  BATCH_MAX, lateAnswerSchema, lateRejectSchema, lateRequestSchema,
 } from '@reimsys/shared';
-import { checkChoosable, checkJoinable, isChoosable, moveOwnReceipt } from '../lib/batchChoice.js';
-import { zoneOf } from '../lib/cutoffs.js';
+import { fmtDay, isAlreadyOpen, isoDate, joinOnSubmit, placeOf, waitsForClose } from '../lib/batches.js';
 import { createOnce, requestKeySchema } from '../lib/createOnce.js';
-import { prisma } from '../db.js';
+import { prisma, type Tx } from '../db.js';
 import { config } from '../config.js';
 import { audit } from '../lib/audit.js';
 import { HttpError, badRequest, conflict, forbidden, notFound } from '../lib/errors.js';
@@ -46,11 +45,17 @@ function formColumns(data: ReturnType<ReturnType<typeof makeReceiptSchema>['pars
   };
 }
 
-/** The place to charge must exist and be switched on (a receipt that already has a place switched off since keeps it). */
+/** True when this choice is a hospital on its own although doctors are listed for it. */
+async function lacksDoctor(c: { location: string; hospital: string; doctor: string }) {
+  return !c.doctor && (await prisma.chargeLocation.count({ where: { isActive: true, location: c.location, hospital: c.hospital, doctor: { not: '' } } })) > 0;
+}
+
+/** The place to charge must exist, be switched on and name the doctor where there are doctors (a receipt that already has a place keeps it). */
 async function assertChargeLocation(id: number | null | undefined, keep?: number | null) {
   if (id === null || id === undefined || id === keep) return;
   const c = await prisma.chargeLocation.findUnique({ where: { id } });
   if (!c || !c.isActive) throw badRequest('Choose where to charge from the list.', 'BAD_CHARGE_LOCATION');
+  if (await lacksDoctor(c)) throw badRequest('Choose the doctor under where to charge.', 'CHOOSE_DOCTOR');
 }
 
 /* ---------- list, export, create ---------- */
@@ -84,37 +89,6 @@ receiptsRouter.get('/', async (req, res) => {
 receiptsRouter.get('/encoders', async (req, res) => {
   const rows = await prisma.receipt.findMany({ where: visibleWhere(req.auth!), distinct: ['encoderId'], select: { encoder: { select: { id: true, name: true } } } });
   res.json({ people: rows.map((r) => r.encoder).sort((a, b) => a.name.localeCompare(b.name)) });
-});
-
-/** The batches a Med Ref can put their own receipt in: still open, cutoff not run yet. */
-receiptsRouter.get('/batch-choices', requirePerm('receipt.create'), async (_req, res) => {
-  const rows = await prisma.batch.findMany({ where: { closedAt: null }, include: { schedule: { select: { timeZone: true } } }, orderBy: { id: 'desc' }, take: 2000 });
-  res.json({ batches: rows.filter(isChoosable).map((b) => ({ id: b.id, code: b.code, name: b.name, cutoffAt: b.cutoffAt, timeZone: zoneOf(b) })) });
-});
-
-/**
- * The Med Ref puts their own receipt in a batch, moves it to another, or takes it out (batchId null). A draft only remembers the
- * choice and joins when it is submitted. Only open batches whose cutoff has not run can be chosen or left.
- */
-receiptsRouter.put('/:id/batch', requirePerm('receipt.create'), async (req, res) => {
-  const auth = req.auth!;
-  const { batchId } = batchChoiceSchema.parse(req.body);
-  const r = await loadVisible(auth, idParam(req.params.id));
-  assertOwner(auth, r);
-  if (r.status === 'draft') {
-    if (batchId !== r.wantBatchId) {
-      const b = batchId ? await checkChoosable(batchId) : null;
-      await prisma.receipt.updateMany({ where: { id: r.id, status: 'draft' }, data: { wantBatchId: batchId } });
-      await audit(req, { action: 'receipt.batch_chosen', entityType: 'receipt', entityId: r.id, summary: b ? `chose batch ${b.code}; it joins when submitted` : 'cleared the batch it was to join', before: { batch: r.wantBatch?.code ?? null }, after: { batch: b?.code ?? null } });
-    }
-  } else if (batchId !== r.batchId) {
-    if (!canAddToBatch(r.status)) throw conflict('It is paid or disapproved, so its batch cannot change now.', 'FINISHED');
-    const { from, to } = await moveOwnReceipt(r.id, r.batchId, batchId);
-    if (from) await audit(req, { action: 'batch.receipt_removed', entityType: 'receipt', entityId: r.id, summary: `taken out of batch ${from.code} by its Med Ref`, before: { batch: from.code } });
-    if (to) await audit(req, { action: 'batch.receipt_added', entityType: 'receipt', entityId: r.id, summary: `added to batch ${to.code} by its Med Ref`, after: { batch: to.code } });
-  }
-  const fresh = await prisma.receipt.findUniqueOrThrow({ where: { id: r.id }, include: receiptInclude });
-  res.json({ receipt: await receiptDetail(auth, fresh) });
 });
 
 receiptsRouter.get('/export', async (req, res) => {
@@ -165,7 +139,20 @@ receiptsRouter.patch('/:id', requirePerm('receipt.create'), async (req, res) => 
   if (!canEditReceipt(r.status as ReceiptStatus)) throw conflict('This receipt can no longer be edited.', 'INVALID_STATE');
   const data = makeReceiptSchema(getSettings(), false).parse(req.body);
   await assertChargeLocation(data.chargeLocationId, r.chargeLocationId);
-  const updated = await prisma.receipt.update({ where: { id: r.id }, data: formColumns(data), include: receiptInclude });
+  // Only the receipt as it was just read, and as a new version: it never lands on one that was submitted meanwhile, and a submit
+  // that looked at the answers as they were before is refused.
+  // A different date or amount undoes what was agreed for the old ones: the acceptance of an older receipt, its place in the batch it was
+  // withdrawn from, and a request still waiting. A different date also ends the one-time pass on the date rule.
+  const newDate = data.receiptDate !== dateOnly(r.receiptDate);
+  const changed = newDate || Math.round(data.amount * 100) !== Math.round(Number(r.amount) * 100);
+  const reset: Prisma.ReceiptUncheckedUpdateManyInput = changed ? { batchLateAt: null, batchLateNote: null, wantBatchId: null, ...(newDate ? { dateRuleExempt: false } : {}) } : {};
+  const cancelled = await prisma.$transaction(async (tx) => {
+    const done = await tx.receipt.updateMany({ where: { id: r.id, version: r.version, status: r.status }, data: { ...formColumns(data), ...reset, version: { increment: 1 } } });
+    if (!done.count) throw conflict('Someone else changed this receipt. Reload and try again.', 'RECORD_CHANGED');
+    return changed ? (await tx.batchRequest.updateMany({ where: { receiptId: r.id, status: 'pending' }, data: { status: 'cancelled', pendingReceiptId: null, decidedAt: new Date() } })).count : 0;
+  });
+  if (cancelled) await audit(req, { action: 'batch.request_cancelled', entityType: 'receipt', entityId: r.id, summary: 'request to accept it cancelled: the date or amount changed' });
+  const updated = await prisma.receipt.findUniqueOrThrow({ where: { id: r.id }, include: receiptInclude });
   await audit(req, {
     action: 'receipt.updated', entityType: 'receipt', entityId: r.id, summary: 'updated the receipt',
     before: { vendor: r.payee, amount: Number(r.amount), date: dateOnly(r.receiptDate), invoiceNo: r.invoiceNo, vendorTin: r.vendorTin, type: r.transactionType, bir: r.birInvoice, vatExempt: num(r.vatExemptAmount), discount: num(r.discountAmount), chargeLocationId: r.chargeLocationId, vatType: r.vatType, vatable: num(r.vatableAmount), vat: num(r.vatAmount), withheld: r.withheld, whtRate: num(r.whtRate), whtAmount: num(r.whtAmount) },
@@ -179,8 +166,15 @@ receiptsRouter.delete('/:id', requirePerm('receipt.create'), async (req, res) =>
   const r = await loadVisible(req.auth!, idParam(req.params.id));
   assertOwner(req.auth!, r);
   if (r.status !== 'draft') throw conflict('Only a draft can be deleted. If it was submitted, withdraw it first.', 'INVALID_STATE');
-  const files = await prisma.receiptEvidence.findMany({ where: { receiptId: r.id } });
-  await prisma.receipt.delete({ where: { id: r.id } });
+  // The receipt is held while its files are listed and it goes: one submitted meanwhile stays, and a photo arriving
+  // meanwhile is either in the list or refused, never left on the disk with nothing pointing at it.
+  const files = await prisma.$transaction(async (tx) => {
+    const [row] = await tx.$queryRaw<{ status: string }[]>`SELECT status FROM receipt WHERE id = ${r.id} FOR UPDATE`;
+    if (row?.status !== 'draft') throw conflict('Only a draft can be deleted. If it was submitted, withdraw it first.', 'INVALID_STATE');
+    const held = await tx.receiptEvidence.findMany({ where: { receiptId: r.id } });
+    await tx.receipt.delete({ where: { id: r.id } });
+    return held;
+  });
   for (const f of files) await removeFile(f.storedName);
   await audit(req, { action: 'receipt.deleted', entityType: 'receipt', entityId: r.id, summary: `deleted the draft ${r.refNo}`, before: { payee: r.payee, amount: Number(r.amount), files: files.length } });
   res.json({ ok: true });
@@ -203,16 +197,42 @@ receiptsRouter.post('/:id/copy', requirePerm('receipt.create'), async (req, res)
       include: receiptInclude,
     }),
   );
-  const files = await prisma.receiptEvidence.findMany({ where: { receiptId: r.id, deletedAt: null } });
-  for (const f of files) {
-    const storedName = await copyFile(f.storedName, `evidence/${copy.id}`);
-    await prisma.receiptEvidence.create({ data: { receiptId: copy.id, fileName: f.fileName, storedName, mime: f.mime, size: f.size, sha256: f.sha256, uploadedById: req.auth!.user.id } });
+  const files = await prisma.receiptEvidence.findMany({ where: { receiptId: r.id, deletedAt: null }, orderBy: { id: 'asc' } });
+  const warnings: string[] = [];
+  const copied: string[] = [];
+  try {
+    for (const f of files) {
+      // A file that is no longer on the disk is left out and named, so the person can add it again: the rest of the draft is still wanted.
+      const storedName = await copyFile(f.storedName, `evidence/${copy.id}`).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === 'ENOENT') return null;
+        throw err;
+      });
+      if (!storedName) { warnings.push(`"${f.fileName}" is no longer on the server, so it was not copied. Add it again before submitting.`); continue; }
+      copied.push(storedName);
+      await prisma.receiptEvidence.create({ data: { receiptId: copy.id, fileName: f.fileName, storedName, mime: f.mime, size: f.size, sha256: f.sha256, uploadedById: req.auth!.user.id } });
+    }
+  } catch (err) {
+    // Anything else leaves no half-made draft behind.
+    await prisma.receipt.delete({ where: { id: copy.id } });
+    for (const f of copied) await removeFile(f).catch(() => undefined);
+    throw err;
   }
   await audit(req, { action: 'receipt.created', entityType: 'receipt', entityId: copy.id, summary: `created the draft ${copy.refNo} as a copy of ${r.refNo}` });
-  res.status(201).json({ receipt: await receiptDetail(req.auth!, copy) });
+  res.status(201).json({ receipt: await receiptDetail(req.auth!, copy), warnings });
 });
 
 /* ---------- evidence ---------- */
+
+/**
+ * Holds a receipt that can still be edited while its proof changes, until the end of the transaction: a submit at the same moment waits, or this is
+ * refused because the submit was first. Returns the time of the last edit, which a change of proof leaves alone: the form tells typing that was not
+ * saved from older typing by that time.
+ */
+async function holdEditable(tx: Tx, receiptId: number) {
+  const [row] = await tx.$queryRaw<{ status: string; updatedAt: Date }[]>`SELECT status, updatedAt FROM receipt WHERE id = ${receiptId} FOR UPDATE`;
+  if (!row || !canEditReceipt(row.status as ReceiptStatus)) throw conflict('Evidence is locked while this receipt is in review.', 'INVALID_STATE');
+  return row.updatedAt;
+}
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: EVIDENCE_MAX_BYTES, files: EVIDENCE_MAX_FILES } });
 const uploadLimiter = rateLimit({ windowMs: 60_000, limit: 60, standardHeaders: true, legacyHeaders: false, skip: () => config.rateLimitOff, message: { error: { code: 'RATE_LIMIT', message: 'Too many uploads. Wait a minute.' } } });
@@ -243,8 +263,14 @@ receiptsRouter.post('/:id/evidence', requirePerm('receipt.create'), uploadLimite
     const other = await prisma.receiptEvidence.findFirst({ where: { sha256: hash, deletedAt: null, receiptId: { not: r.id } }, include: { receipt: { select: { refNo: true } } } });
     if (other) warnings.push(`"${f.originalname}" was also used on ${other.receipt.refNo}.`);
     const storedName = await saveFile(`evidence/${r.id}`, kind.ext, f.buffer);
-    const row = await prisma.receiptEvidence.create({
-      data: { receiptId: r.id, fileName: cut(f.originalname, 200), storedName, mime: kind.mime, size: f.size, sha256: hash, uploadedById: req.auth!.user.id },
+    const row = await prisma.$transaction(async (tx) => {
+      await holdEditable(tx, r.id);
+      return tx.receiptEvidence.create({
+        data: { receiptId: r.id, fileName: cut(f.originalname, 200), storedName, mime: kind.mime, size: f.size, sha256: hash, uploadedById: req.auth!.user.id },
+      });
+    }).catch(async (err) => {
+      await removeFile(storedName).catch(() => undefined);
+      throw err;
     });
     created.push(row);
     await audit(req, { action: 'evidence.uploaded', entityType: 'receipt', entityId: r.id, summary: `uploaded evidence "${row.fileName}"` });
@@ -260,7 +286,12 @@ receiptsRouter.delete('/:id/evidence/:eid', requirePerm('receipt.create'), async
   const ev = await prisma.receiptEvidence.findFirst({ where: { id: idParam(req.params.eid), receiptId: r.id, deletedAt: null } });
   if (!ev) throw notFound('File not found.');
   // Soft delete. The file stays on disk so the audit trail still points at something real.
-  await prisma.receiptEvidence.update({ where: { id: ev.id }, data: { deletedAt: new Date() } });
+  // A new version, so a submit that counted this file among the proof is refused.
+  await prisma.$transaction(async (tx) => {
+    const updatedAt = await holdEditable(tx, r.id);
+    await tx.receiptEvidence.update({ where: { id: ev.id }, data: { deletedAt: new Date() } });
+    await tx.receipt.update({ where: { id: r.id }, data: { version: { increment: 1 }, updatedAt } });
+  });
   await audit(req, { action: 'evidence.removed', entityType: 'receipt', entityId: r.id, summary: `removed evidence "${ev.fileName}"` });
   res.json({ receipt: await receiptDetail(req.auth!, await loadVisible(req.auth!, r.id)) });
 });
@@ -319,6 +350,32 @@ const SUMMARY: Record<ReceiptAction, string> = {
   undo: 'took back the decision', request: 'asked for more proof', approve: 'approved the record', disapprove: 'disapproved the record', reserve: 'put the record on hold', release: 'released the reservation',
 };
 
+/** Everything a receipt needs before it can be sent: proof, a complete form and figures that agree. */
+async function assertSubmittable(r: Awaited<ReturnType<typeof loadVisible>>) {
+  const n = await prisma.receiptEvidence.count({ where: { receiptId: r.id, deletedAt: null } });
+  if (!n) throw badRequest('Add at least one photo or PDF of the receipt before submitting.', 'NO_EVIDENCE');
+  // Receipts made before the form changed, or imported from the old template, have no invoice answers yet.
+  if (r.birInvoice === null || (r.birInvoice && !r.transactionType)) throw badRequest('Open the receipt and fill in the invoice details before submitting.', 'FORM_INCOMPLETE');
+  // The VAT details must agree before the form can be submitted: always for the total, and for every amount when tax was withheld.
+  const num = (v: { toString(): string } | null) => (v === null ? null : Number(v));
+  const blockers = vatChecks({ birInvoice: r.birInvoice, amount: Number(r.amount), vatType: r.vatType, vatableAmount: num(r.vatableAmount), vatAmount: num(r.vatAmount), vatExemptAmount: num(r.vatExemptAmount), withheld: r.withheld, whtRate: num(r.whtRate), whtAmount: num(r.whtAmount) }, getSettings()).filter((c) => c.level !== 'warn');
+  if (blockers.length) throw badRequest(`Fix these before submitting: ${blockers.map((c) => c.message).join(' ')}`, blockers.some((c) => c.total) ? 'TOTAL_MISMATCH' : 'VAT_MISMATCH');
+  // The last page of the form: where to charge, the person's own review, and (with a BIR invoice) the VAT-exempt amount and discount.
+  const missing: string[] = [];
+  if (!r.chargeLocationId) missing.push('where to charge');
+  // A draft whose hospital has doctors listed since it was saved still needs one. A receipt that was already sent keeps what it has.
+  else if (r.status === 'draft') {
+    const place = await prisma.chargeLocation.findUnique({ where: { id: r.chargeLocationId } });
+    if (place && (await lacksDoctor(place))) missing.push('the doctor under where to charge');
+  }
+  if (r.birInvoice && (r.vatExemptAmount === null || r.discountAmount === null)) missing.push('the VAT-exempt amount and discount');
+  if (missing.length) throw badRequest(`Open the receipt and complete ${missing.join(', ')} before submitting.`, 'FORM_INCOMPLETE');
+  if (r.vendorTin && !isCompleteTin(r.vendorTin)) throw badRequest('Enter the complete vendor TIN (000-000-000-00000) before submitting.', 'TIN_INCOMPLETE');
+}
+
+/** What submitting writes, whatever way the receipt was sent: reviewing starts again from the beginning. */
+const submitData = (now: Date) => ({ submittedAt: now, checkedById: null, checkedAt: null, checkNote: null, lastNote: null, ckCompany: null, ckTin: null, ckAddress: null });
+
 /** One workflow step on one receipt, with every rule checked. `quiet` skips the notices: a batch sends one summary instead. */
 export async function runAction(req: import('express').Request, action: ReceiptAction, receiptId: number = idParam(req.params.id), rawBody: unknown = req.body, opts: { quiet?: boolean } = {}) {
   const auth = req.auth!;
@@ -344,24 +401,7 @@ export async function runAction(req: import('express').Request, action: ReceiptA
   if (t.note === 'required' && !hasReason) throw badRequest(action === 'return' ? 'Tell the Med Ref what to fix.' : action === 'disapprove' ? 'A reason is required.' : 'A note is required.', 'NOTE_REQUIRED');
   if (issues.includes('other') && !note) throw badRequest('Say what the other problem is.', 'NOTE_REQUIRED');
 
-  if (action === 'submit') {
-    const n = await prisma.receiptEvidence.count({ where: { receiptId: r.id, deletedAt: null } });
-    if (!n) throw badRequest('Add at least one photo or PDF of the receipt before submitting.', 'NO_EVIDENCE');
-    // Receipts made before the form changed, or imported from the old template, have no invoice answers yet.
-    if (r.birInvoice === null || (r.birInvoice && !r.transactionType)) throw badRequest('Open the receipt and fill in the invoice details before submitting.', 'FORM_INCOMPLETE');
-    // The VAT details must agree before the form can be submitted: always for the total, and for every amount when tax was withheld.
-    const num = (v: { toString(): string } | null) => (v === null ? null : Number(v));
-    const blockers = vatChecks({ birInvoice: r.birInvoice, amount: Number(r.amount), vatType: r.vatType, vatableAmount: num(r.vatableAmount), vatAmount: num(r.vatAmount), vatExemptAmount: num(r.vatExemptAmount), withheld: r.withheld, whtRate: num(r.whtRate), whtAmount: num(r.whtAmount) }, getSettings()).filter((c) => c.level !== 'warn');
-    if (blockers.length) throw badRequest(`Fix these before submitting: ${blockers.map((c) => c.message).join(' ')}`, blockers.some((c) => c.total) ? 'TOTAL_MISMATCH' : 'VAT_MISMATCH');
-    // The last page of the form: where to charge, the person's own review, and (with a BIR invoice) the VAT-exempt amount and discount.
-    const missing: string[] = [];
-    if (!r.chargeLocationId) missing.push('where to charge');
-    if (r.birInvoice && (r.vatExemptAmount === null || r.discountAmount === null)) missing.push('the VAT-exempt amount and discount');
-    if (missing.length) throw badRequest(`Open the receipt and complete ${missing.join(', ')} before submitting.`, 'FORM_INCOMPLETE');
-    if (r.vendorTin && !isCompleteTin(r.vendorTin)) throw badRequest('Enter the complete vendor TIN (000-000-000-00000) before submitting.', 'TIN_INCOMPLETE');
-    // The batch the Med Ref chose must still take it: otherwise they are asked, before anything is sent.
-    if (r.wantBatchId && !r.batchId) await checkJoinable(r.wantBatchId);
-  }
+  if (action === 'submit') await assertSubmittable(r);
   const now = new Date();
   // Defence in depth: whatever the status says, a decision needs a recorded check by someone else.
   if ((action === 'approve' || action === 'disapprove' || action === 'reserve') && (!r.checkedById || !r.checkedAt)) {
@@ -395,12 +435,10 @@ export async function runAction(req: import('express').Request, action: ReceiptA
   }
 
   const data: Prisma.ReceiptUncheckedUpdateManyInput = { status: t.to, version: { increment: 1 } };
-  // A draft is private to its Med Ref, so a withdrawn receipt leaves its batch (nobody else could take it out).
-  // The Med Ref's chosen batch is kept as the draft's choice while that batch is still open, so it rejoins when sent again.
-  const rejoin = action === 'withdraw' && r.batch && !isLateBatch(r.batch) ? r.batchId : null;
-  if (action === 'withdraw') Object.assign(data, { submittedAt: null, lastNote: null, batchId: null, batchLateAt: null, batchLateNote: null, wantBatchId: rejoin });
-  if (action !== 'withdraw' && action !== 'submit' && r.wantBatchId) data.wantBatchId = null;
-  if (action === 'submit') Object.assign(data, { submittedAt: now, checkedById: null, checkedAt: null, checkNote: null, lastNote: null, ckCompany: null, ckTin: null, ckAddress: null });
+  // A draft is private to its Med Ref, so a withdrawn receipt leaves its batch (nobody else could see it there). It remembers the batch
+  // and goes back to it when sent again, as long as its date and amount stay the same. An admin's acceptance stays with it.
+  if (action === 'withdraw') Object.assign(data, { submittedAt: null, lastNote: null, batchId: null, wantBatchId: r.batchId });
+  if (action === 'submit') Object.assign(data, submitData(now));
   if (action === 'check') Object.assign(data, { checkedById: auth.user.id, checkedAt: now, checkNote: note, ckCompany: body.seen?.company ?? null, ckTin: body.seen?.tin ?? null, ckAddress: body.seen?.address ?? null });
   if (action === 'return' || action === 'reserve' || action === 'request') data.lastNote = note;
   // The ticked problems belong to one return: replaced on every return, cleared by every other action.
@@ -414,7 +452,10 @@ export async function runAction(req: import('express').Request, action: ReceiptA
   if (action === 'approve' || action === 'disapprove') Object.assign(data, { decidedById: auth.user.id, decidedAt: now, decisionNote: note, lastNote: action === 'disapprove' ? note : null });
 
   let docNo: string | null = null;
-  await prisma.$transaction(async (tx) => {
+  let batch: Awaited<ReturnType<typeof joinOnSubmit>> | null = null;
+  const apply = () => prisma.$transaction(async (tx) => {
+    // Submitting puts the receipt in its Med Ref's batch (opening one if there is none), or refuses a date the batch does not take.
+    if (action === 'submit') { batch = await joinOnSubmit(tx, r); Object.assign(data, batch.data); }
     const res = await tx.receipt.updateMany({ where: { id: r.id, version: r.version, status: r.status }, data });
     if (!res.count) throw conflict('Someone else changed this receipt. Reload and try again.', 'RECORD_CHANGED');
     if (action === 'undo' && r.status === 'approved') await tx.reimbursementDocument.deleteMany({ where: { receiptId: r.id } });
@@ -423,6 +464,8 @@ export async function runAction(req: import('express').Request, action: ReceiptA
       await tx.reimbursementDocument.create({ data: { receiptId: r.id, docNo } });
     }
   });
+  // Two first submits at once both try to open a batch: the second finds the one just opened and joins it.
+  await apply().catch((e) => { if (action === 'submit' && isAlreadyOpen(e)) return apply(); throw e; });
   if (action === 'approve') await enqueue('document', { receiptId: r.id });
   if (action === 'undo' && r.document?.filePath) await removeFile(r.document.filePath).catch(() => undefined);
 
@@ -431,21 +474,10 @@ export async function runAction(req: import('express').Request, action: ReceiptA
     before: { status: r.status, ...(action === 'reverse_payment' && r.payment ? { paymentNo: r.payment.paymentNo, amount: Number(r.paidAmount) } : {}) }, after: { status: t.to, ...(reason ? { note: reason } : {}), ...(issues.length ? { issues } : {}), ...(docNo ? { docNo } : {}), ...(action === 'check' && body.seen ? { seen: body.seen } : {}) },
   });
 
-  if (action === 'withdraw' && r.batch) await audit(req, { action: 'batch.receipt_removed', entityType: 'receipt', entityId: r.id, summary: `removed from batch ${r.batch.code} (withdrawn${rejoin ? '; it rejoins when sent again' : ''})`, before: { batch: r.batch.code } });
-
-  // A draft whose Med Ref chose a batch joins it now. If that batch closed or filled in the moment since it was checked above, the receipt is
-  // still submitted and they are told.
-  // (Only when it is not in a batch yet: a returned receipt sent again is usually still in its batch.)
-  if (action === 'submit' && r.wantBatchId && !r.batchId) {
-    const code = r.wantBatch?.code ?? 'the chosen batch';
-    try {
-      const { to } = await moveOwnReceipt(r.id, null, r.wantBatchId);
-      await audit(req, { action: 'batch.receipt_added', entityType: 'receipt', entityId: r.id, summary: `added to batch ${to!.code} on submitting, as its Med Ref chose`, after: { batch: to!.code } });
-    } catch (e) {
-      await prisma.receipt.updateMany({ where: { id: r.id }, data: { wantBatchId: null } });
-      await notify({ userIds: [r.encoderId], type: 'receipt.batch_missed', receiptId: r.id, text: `${r.refNo} was submitted but did not join ${code}. ${e instanceof HttpError ? e.message : 'It could not be added.'}` });
-    }
-  }
+  const joined = batch as Awaited<ReturnType<typeof joinOnSubmit>> | null;
+  if (action === 'withdraw' && r.batch) await audit(req, { action: 'batch.receipt_removed', entityType: 'receipt', entityId: r.id, summary: `removed from batch ${r.batch.code} (withdrawn; it goes back when sent again)`, before: { batch: r.batch.code } });
+  if (joined?.opened) await audit(req, { action: 'batch.opened', entityType: 'batch', entityId: joined.opened.id, summary: `opened batch ${joined.opened.code} by submitting ${r.refNo}`, after: { code: joined.opened.code } });
+  if (joined?.joined) await audit(req, { action: 'batch.receipt_added', entityType: 'receipt', entityId: r.id, summary: `added to batch ${joined.joined.code}`, after: { batch: joined.joined.code } });
 
   if (opts.quiet) return null;
 
@@ -465,7 +497,8 @@ export async function runAction(req: import('express').Request, action: ReceiptA
   if (action === 'request') await notify({ userIds: [r.encoderId], type: 'receipt.returned', receiptId: r.id, text: `${ref}: ${who} needs more proof. ${reason}`, email: { template: 'returned', data: mail, link: fixLink } });
   if (action === 'request' && r.checkedById && r.checkedById !== auth.user.id) await notify({ userIds: [r.checkedById], type: 'receipt.requested', receiptId: r.id, text: `${who} asked the Med Ref for more proof on ${ref}. It will come back to you to check.` });
   if (action === 'approve') await notify({ userIds: [r.encoderId, ...others([r.checkedById])], type: 'receipt.approved', receiptId: r.id, text: `${ref} was approved. Document ${docNo} is ready.`, email: { template: 'approved', data: mail } });
-  if (action === 'approve') await notify({ userIds: others(await usersWithPermission('payment.mark')).filter((id) => id !== r.encoderId), type: 'receipt.ready_to_pay', receiptId: r.id, text: `${ref} was approved and is ready to pay.`, email: { template: 'ready_to_pay', data: mail } });
+  // Accounting cannot pay while the batch is open: they hear when the Med Ref closes it.
+  if (action === 'approve' && !waitsForClose(r.batchId ? await prisma.batch.findUnique({ where: { id: r.batchId }, select: { closedAt: true } }) : null)) await notify({ userIds: others(await usersWithPermission('payment.mark')).filter((id) => id !== r.encoderId), type: 'receipt.ready_to_pay', receiptId: r.id, text: `${ref} was approved and is ready to pay.`, email: { template: 'ready_to_pay', data: mail } });
   if (action === 'reverse_payment') await notify({ userIds: [r.encoderId], type: 'payment.reversed', receiptId: r.id, text: `The payment for ${ref} was reversed. ${note}`, email: { template: 'payment_reversed', data: { ...mail, paymentNo: r.payment?.paymentNo ?? '' } } });
   if (action === 'disapprove') await notify({ userIds: [r.encoderId, ...others([r.checkedById])], type: 'receipt.disapproved', receiptId: r.id, text: `${ref} was disapproved. ${note}`, email: { template: 'disapproved', data: mail } });
   if (action === 'reserve') await notify({ userIds: [r.encoderId, ...others([r.checkedById])], type: 'receipt.reserved', receiptId: r.id, text: `${ref} is on hold. ${note}`, email: { template: 'reserved', data: mail } });
@@ -476,6 +509,104 @@ export async function runAction(req: import('express').Request, action: ReceiptA
   const fresh = await prisma.receipt.findUniqueOrThrow({ where: { id: r.id }, include: receiptInclude });
   return receiptDetail(auth, fresh);
 }
+
+/* ---------- asking for an older receipt to be accepted ---------- */
+
+/** The Med Ref asks an admin to accept a receipt dated before their batch was opened. It stays a draft (or returned) while it waits. */
+receiptsRouter.post('/:id/late-request', requirePerm('receipt.create'), async (req, res) => {
+  const auth = req.auth!;
+  const r = await loadVisible(auth, idParam(req.params.id));
+  assertOwner(auth, r);
+  if (!canEditReceipt(r.status as ReceiptStatus)) throw conflict('This receipt has already been sent.', 'INVALID_STATE');
+  const { reason } = lateRequestSchema.parse(req.body);
+  // The admin is only asked about a receipt that could be sent as it is.
+  await assertSubmittable(r);
+  const place = await placeOf(r);
+  if (!place.blocked) throw conflict('This receipt does not need a request. Submit it as usual.', 'NOT_NEEDED');
+  if (!place.batch) throw conflict('Open a batch first, then ask for this receipt to be accepted into it.', 'NO_OPEN_BATCH');
+  const batch = place.batch;
+  const row = await prisma.$transaction(async (tx) => {
+    // Not asked of a batch that is being closed at this very moment. A returned receipt stays in its batch, closed or not.
+    if (!place.stays && !(await tx.batch.updateMany({ where: { id: batch.id, closedAt: null }, data: { updatedAt: new Date() } })).count) {
+      throw conflict(`Batch ${batch.code} was just closed. Open a new batch, then ask again.`, 'BATCH_CHANGED');
+    }
+    return tx.batchRequest.create({ data: { receiptId: r.id, batchId: batch.id, requesterId: auth.user.id, reason, receiptDate: r.receiptDate, amount: r.amount, pendingReceiptId: r.id } });
+  }).catch((e) => {
+    if (isAlreadyOpen(e)) throw conflict('A request for this receipt is already waiting for an admin.', 'ALREADY_ASKED');
+    throw e;
+  });
+  await audit(req, { action: 'batch.request_made', entityType: 'receipt', entityId: r.id, summary: `asked for it to be accepted into batch ${place.batch.code}`, after: { note: reason, date: isoDate(r.receiptDate), requestId: row.id } });
+  const admins = (await usersWithPermission('batch.override')).filter((id) => id !== auth.user.id);
+  await notify({ userIds: admins, type: 'batch.request', receiptId: r.id, text: `${auth.user.name} asks to include ${r.refNo} (${r.payee}), dated ${fmtDay(isoDate(r.receiptDate))}, in batch ${place.batch.code}: ${reason}` });
+  res.status(201).json({ receipt: await receiptDetail(auth, await loadVisible(auth, r.id)) });
+});
+
+receiptsRouter.delete('/:id/late-request', requirePerm('receipt.create'), async (req, res) => {
+  const auth = req.auth!;
+  const r = await loadVisible(auth, idParam(req.params.id));
+  assertOwner(auth, r);
+  const done = await prisma.batchRequest.updateMany({ where: { receiptId: r.id, status: 'pending' }, data: { status: 'cancelled', pendingReceiptId: null, decidedAt: new Date() } });
+  if (!done.count) throw conflict('There is no request waiting for this receipt.', 'NO_REQUEST');
+  await audit(req, { action: 'batch.request_cancelled', entityType: 'receipt', entityId: r.id, summary: 'cancelled the request to accept it' });
+  res.json({ receipt: await receiptDetail(auth, await loadVisible(auth, r.id)) });
+});
+
+/** The waiting request of a receipt, for an admin about to answer it. Nobody answers their own. */
+async function pendingRequest(auth: import('../types.js').AuthContext, receiptId: number, body: unknown) {
+  const q = await prisma.batchRequest.findFirst({ where: { receiptId, status: 'pending' }, include: { batch: true } });
+  if (!q) throw conflict('There is no request waiting for this receipt. It may have been answered or cancelled.', 'NO_REQUEST');
+  if (q.requesterId === auth.user.id) throw forbidden('You made this request, so another admin has to answer it.', 'OWN_REQUEST');
+  // The page names the request it showed: an answer never lands on a later one that was not read.
+  const { requestId } = lateAnswerSchema.parse(body ?? {});
+  if (requestId && requestId !== q.id) throw conflict('The request changed since you opened it. Read it again, then answer.', 'REQUEST_CHANGED');
+  return q;
+}
+
+/** Accepting sends the receipt into the batch, marked as accepted late with the Med Ref's reason, and on to the Checker. */
+receiptsRouter.post('/:id/late-request/accept', requirePerm('batch.override'), async (req, res) => {
+  const auth = req.auth!;
+  const r = await loadVisible(auth, idParam(req.params.id));
+  const q = await pendingRequest(auth, r.id, req.body);
+  if (!canEditReceipt(r.status as ReceiptStatus) || isoDate(q.receiptDate) !== dateOnly(r.receiptDate) || Number(q.amount) !== Number(r.amount)) {
+    throw conflict('This receipt changed since the request was made. The Med Ref has to ask again.', 'RECORD_CHANGED');
+  }
+  await assertSubmittable(r);
+  const now = new Date();
+  await prisma.$transaction(async (tx) => {
+    const claimed = await tx.batchRequest.updateMany({ where: { id: q.id, status: 'pending' }, data: { status: 'accepted', pendingReceiptId: null, decidedById: auth.user.id, decidedAt: now } });
+    if (!claimed.count) throw conflict('This request was just answered or cancelled.', 'NO_REQUEST');
+    // A returned receipt stays in the batch it is in; a draft goes into the batch that was asked about, if that is still open.
+    if (!r.batchId) {
+      const held = await tx.batch.updateMany({ where: { id: q.batchId, closedAt: null }, data: { updatedAt: now } });
+      if (!held.count) throw conflict(`Batch ${q.batch.code} has been closed. The Med Ref has to ask again.`, 'BATCH_CHANGED');
+      if ((await tx.receipt.count({ where: { batchId: q.batchId } })) >= BATCH_MAX) throw conflict(`Batch ${q.batch.code} is full (${BATCH_MAX} receipts). The Med Ref has to close it, then ask again.`, 'BATCH_FULL');
+    }
+    const done = await tx.receipt.updateMany({
+      where: { id: r.id, version: r.version, status: r.status },
+      data: { ...submitData(now), status: 'submitted', version: { increment: 1 }, returnIssues: null, batchId: r.batchId ?? q.batchId, wantBatchId: null, batchLateAt: now, batchLateNote: q.reason },
+    });
+    if (!done.count) throw conflict('This receipt changed meanwhile. Reload and try again.', 'RECORD_CHANGED');
+  });
+  const code = r.batch?.code ?? q.batch.code;
+  await audit(req, { action: 'batch.request_accepted', entityType: 'receipt', entityId: r.id, summary: `accepted it into batch ${code}; submitted for checking`, before: { status: r.status }, after: { status: 'submitted', batch: code, note: q.reason } });
+  await notify({ userIds: [r.encoderId], type: 'batch.request_accepted', receiptId: r.id, text: `${auth.user.name} accepted ${r.refNo} into batch ${code}. It is now with the Checker.` });
+  const mail = receiptData({ refNo: r.refNo, payee: r.payee, amount: Number(r.amount), status: 'submitted', receiptDate: dateOnly(r.receiptDate), category: typeLabel(r) }, { actorName: r.encoder.name, note: null, docNo: null });
+  await notify({ userIds: (await usersWithPermission('review.check')).filter((id) => id !== r.encoderId && id !== auth.user.id), type: 'receipt.submitted', receiptId: r.id, text: `${r.refNo} (${r.payee}) is waiting to be checked.`, email: { template: 'submitted', data: mail } });
+  const fresh = await prisma.receipt.findUniqueOrThrow({ where: { id: r.id }, include: receiptInclude });
+  res.json({ receipt: await receiptDetail(auth, fresh) });
+});
+
+receiptsRouter.post('/:id/late-request/reject', requirePerm('batch.override'), async (req, res) => {
+  const auth = req.auth!;
+  const r = await loadVisible(auth, idParam(req.params.id));
+  const q = await pendingRequest(auth, r.id, req.body);
+  const { note } = lateRejectSchema.parse(req.body);
+  const done = await prisma.batchRequest.updateMany({ where: { id: q.id, status: 'pending' }, data: { status: 'rejected', pendingReceiptId: null, decidedById: auth.user.id, decidedAt: new Date(), decisionNote: note } });
+  if (!done.count) throw conflict('This request was just answered or cancelled.', 'NO_REQUEST');
+  await audit(req, { action: 'batch.request_rejected', entityType: 'receipt', entityId: r.id, summary: 'did not accept it into the batch', after: { note } });
+  await notify({ userIds: [r.encoderId], type: 'batch.request_rejected', receiptId: r.id, text: `${auth.user.name} did not accept ${r.refNo} into batch ${q.batch.code}: ${note}` });
+  res.json({ ok: true });
+});
 
 /* ---------- bulk: check or approve several at once ---------- */
 

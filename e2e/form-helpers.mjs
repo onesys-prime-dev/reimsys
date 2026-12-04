@@ -12,7 +12,7 @@ export async function fillQuickForm(page, { payee, amount = '100', date, descrip
   await pastCode(page);
   await page.getByRole('radio', { name: /^No/ }).first().click();
   await page.click('button:has-text("Next")');
-  if (date) await page.getByLabel(/date/i).first().fill(date);
+  if (date) await page.locator('.card input[type=date]').fill(date);
   await page.getByLabel('Vendor complete name').fill(payee);
   await page.getByLabel('Vendor complete address').fill('Test Street, Test City');
   await page.getByLabel(/Amount paid to vendor/).fill(String(amount));
@@ -27,7 +27,11 @@ export async function fillQuickForm(page, { payee, amount = '100', date, descrip
 
 /** The reason-for-spending page also asks where to charge. */
 export async function chooseCharge(page) {
-  await page.getByLabel('Choose where to charge').selectOption({ index: 1 });
+  const hospital = page.getByRole('combobox', { name: 'Hospital or company' });
+  await hospital.click();
+  await page.getByRole('listbox', { name: 'Hospital or company' }).getByRole('option').first().click();
+  const doctor = page.getByRole('combobox', { name: 'Doctor' });
+  if (await doctor.count()) { await doctor.click(); await page.getByRole('listbox', { name: 'Doctor' }).getByRole('option').first().click(); }
 }
 
 /** The last page needs nothing more than the evidence (where to charge is on the reason-for-spending page). */
@@ -38,4 +42,15 @@ export async function toLastStep(page) {
   for (let i = 0; i < 10 && !(await page.locator('.drop').count()); i++) await page.click('button:has-text("Next")');
   await page.waitForSelector('.drop');
   // An edited receipt asks for the review again.
+}
+
+/** Makes sure the signed-in Med Ref has an open batch, so Submit goes straight through. (The "Open a new batch?" question has its own check in batch-ui.) */
+export async function ensureBatch(page) {
+  const opened = await page.evaluate(async () => {
+    const mine = await (await fetch('/api/batches/mine')).json();
+    if (mine.open) return false;
+    await fetch('/api/batches', { method: 'POST', headers: { 'x-requested-with': 'reimsys', 'content-type': 'application/json' }, body: '{}' });
+    return true;
+  });
+  if (opened) { await page.reload(); await page.waitForSelector('.shell'); }
 }

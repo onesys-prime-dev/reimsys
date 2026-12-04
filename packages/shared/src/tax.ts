@@ -2,7 +2,8 @@ import type { AppSettings } from './settings';
 import { DEFAULT_SETTINGS } from './settings';
 
 /** Money is always rounded to the centavo the same way, so the form, the server and the dashboard agree. */
-export const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+// A half centavo goes up. The computer holds 2.425 as a hair less (242.49999999999997 centavos), so that hair is rounded off first.
+export const round2 = (n: number) => Math.round(Number((n * 100).toFixed(6))) / 100;
 
 /* ---------- vendor TIN: 000-000-000-00000 ---------- */
 export const TIN_DIGITS = 14;

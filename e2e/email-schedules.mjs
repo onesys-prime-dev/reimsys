@@ -63,15 +63,20 @@ try {
 
   console.log('\nSending');
   const before = Number(sql(`SELECT COUNT(*) FROM emaillog WHERE template='reminder' AND toEmail='manager@example.com'`));
+  // Switched off while this is checked: the every-minute worker could otherwise send it in the middle and look like "send now" used it up.
+  await call(U.admin, 'PATCH', `/email-schedules/${sid}`, { isOn: false });
+  const lastSent = async () => (await call(U.admin, 'GET', '/email-schedules')).d.schedules.find((s) => s.id === sid).lastSentAt;
+  const usedBefore = await lastSent();
   const sent = await call(U.admin, 'POST', `/email-schedules/${sid}/send-now`, {});
   ok('send now queues an email for the Admin', sent.s === 200 && sent.d.sent === 1, JSON.stringify(sent.d));
   const after = Number(sql(`SELECT COUNT(*) FROM emaillog WHERE template='reminder' AND toEmail='manager@example.com'`));
   ok('it is in the email log', after === before + 1);
-  ok('send now does not use up the schedule', (await call(U.admin, 'GET', '/email-schedules')).d.schedules.find((s) => s.id === sid).lastSentAt === null);
+  ok('send now does not use up the schedule', (await lastSent()) === usedBefore, `${usedBefore} -> ${await lastSent()}`);
   ok('a person switched off is not emailed', await (async () => { const created = await call(U.admin, 'POST', '/users', { name: 'Gone Person ' + stamp, email: `gone${stamp}@example.com`, roleId: roleId('Med Ref') }); const gid = created.d?.user?.id; if (!gid) return false; await call(U.admin, 'PATCH', `/users/${gid}`, { isActive: false }); await call(U.admin, 'PATCH', `/email-schedules/${sid}`, { userIds: [bossId, gid] }); const r = await call(U.admin, 'GET', '/email-schedules'); return r.d.schedules.find((s) => s.id === sid).recipientCount === 1; })());
   await call(U.admin, 'PATCH', `/email-schedules/${sid}`, { userIds: [bossId] });
 
   console.log('\nThe worker sends it on time, once per interval');
+  await call(U.admin, 'PATCH', `/email-schedules/${sid}`, { isOn: false }); // also due and also to the Admin: its email would be counted as the next one's
   const w = await call(U.admin, 'POST', '/email-schedules', { ...good, name: 'Worker ' + stamp, intervalMinutes: 60 }); made.push(w.d.schedule.id);
   const countW = () => Number(sql(`SELECT COUNT(*) FROM emaillog WHERE template='reminder' AND toEmail='manager@example.com'`));
   const c0 = countW();

@@ -1,7 +1,7 @@
 // Checks the reminders for receipts that have waited too long. Needs the API (4000) and the MySQL tools of XAMPP (to make receipts look old).
 // Usage: node e2e/reminders.mjs
 import { spawnSync } from 'node:child_process';
-import { B, H, call, checker, loginAll, makeDraft } from './payment-helpers.mjs';
+import { B, H, call, checker, closeBatch, loginAll, makeDraft, makeInReview } from './payment-helpers.mjs';
 
 const { ok, done } = checker();
 const U = await loginAll();
@@ -16,13 +16,17 @@ const waitDecide = await step(U.liza, await (async () => { const r = await make(
 const waitPay = await (async () => { let r = await make('Remind pay'); await look(U.liza, r); r = await step(U.liza, r, 'check'); await look(U.paolo, r); return step(U.paolo, r, 'approve'); })();
 const waitFix = await (async () => { const r = await make('Remind fix'); await look(U.liza, r); return step(U.liza, r, 'return', { note: 'Please retake.' }); })();
 const fresh = await make('Remind fresh');
+// Ana closes the batch, so Accounting's wait can start. Mark's stays open: nothing in it can be paid yet.
+const batch = await closeBatch(U, 'ana');
+const held = await makeInReview(U, 'mark', 'Remind held', 520);
 // A reminder lists every overdue receipt in one notice, and a development copy keeps the old ones from earlier test runs, which would push these five out of the
 // notice text. So the other waiting receipts are made to look new first (their waiting clocks are reset; nothing else about them changes).
-const mine = [waitCheck, waitDecide, waitPay, waitFix, fresh].map((r) => r.id).join(',');
+const mine = [waitCheck, waitDecide, waitPay, waitFix, fresh, held].map((r) => r.id).join(',');
 sql(`UPDATE receipt SET submittedAt = UTC_TIMESTAMP(3), checkedAt = IF(checkedAt IS NULL, NULL, UTC_TIMESTAMP(3)), decidedAt = IF(decidedAt IS NULL, NULL, UTC_TIMESTAMP(3)), updatedAt = UTC_TIMESTAMP(3) WHERE id NOT IN (${mine}) AND status IN ('submitted','checked','approved','returned');`);
 sql(`UPDATE receipt SET submittedAt = UTC_TIMESTAMP(3) - INTERVAL 6 DAY WHERE id = ${waitCheck.id};
      UPDATE receipt SET checkedAt = UTC_TIMESTAMP(3) - INTERVAL 6 DAY WHERE id = ${waitDecide.id};
-     UPDATE receipt SET decidedAt = UTC_TIMESTAMP(3) - INTERVAL 6 DAY WHERE id = ${waitPay.id};
+     UPDATE receipt SET decidedAt = UTC_TIMESTAMP(3) - INTERVAL 6 DAY WHERE id IN (${waitPay.id}, ${held.id});
+     UPDATE batch SET closedAt = UTC_TIMESTAMP(3) - INTERVAL 6 DAY WHERE id = ${batch.id};
      UPDATE receipt SET updatedAt = UTC_TIMESTAMP(3) - INTERVAL 6 DAY WHERE id = ${waitFix.id};`);
 
 const lastMail = Number(sql('SELECT COALESCE(MAX(id), 0) FROM emaillog'));
@@ -34,6 +38,7 @@ const [liza, paolo, rica, ana] = [await notes('liza'), await notes('paolo'), awa
 ok('the Checker is reminded about the receipt waiting to be checked', liza.includes(waitCheck.refNo));
 ok('the Approver is reminded about the receipt waiting for a decision', paolo.includes(waitDecide.refNo));
 ok('Accounting is reminded about the approved receipt waiting to be paid', rica.includes(waitPay.refNo));
+ok('Accounting is not reminded about one whose batch is still open', !rica.includes(held.refNo));
 ok('the Med Ref is reminded about the returned receipt', ana.includes(waitFix.refNo));
 ok('nobody is reminded about a receipt that has not waited long', ![liza, paolo, rica, ana].some((t) => t.includes(fresh.refNo)));
 ok('the Approver is not reminded about things only the Checker can do', !paolo.includes(waitCheck.refNo));

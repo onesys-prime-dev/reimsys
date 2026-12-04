@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { DEFAULT_SETTINGS, type AppSettings } from './settings';
 import { RETURN_ISSUE_CODES } from './returnIssues';
-import { formatTin, isCompleteTin, vatChecks } from './tax';
+import { formatTin, isCompleteTin, round2, vatChecks } from './tax';
+import { isRealDay } from './text';
 export const RECEIPT_STATUSES = ['draft', 'submitted', 'returned', 'checked', 'approved', 'disapproved', 'reserved', 'paid'] as const;
 export type ReceiptStatus = (typeof RECEIPT_STATUSES)[number];
 
@@ -57,10 +58,10 @@ export function availableActions(status: ReceiptStatus, perms: ReadonlySet<strin
 export const canEditReceipt = (status: ReceiptStatus) => status === 'draft' || status === 'returned';
 
 /* ---------- validation ---------- */
-const dateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use the date format YYYY-MM-DD.').refine((s) => !Number.isNaN(Date.parse(s)), 'Enter a valid date.');
+const dateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use the date format YYYY-MM-DD.').refine(isRealDay, 'Enter a valid date.');
 
 const money = (label: string) =>
-  z.coerce.number({ error: `Enter a valid ${label}.` }).min(0, `The ${label} cannot be negative.`).max(9_999_999.99, 'That amount is too large.').transform((n) => Math.round(n * 100) / 100);
+  z.coerce.number({ error: `Enter a valid ${label}.` }).min(0, `The ${label} cannot be negative.`).max(9_999_999.99, 'That amount is too large.').transform(round2);
 const optional = <T extends z.ZodTypeAny>(t: T) => z.preprocess((v) => (v === '' || v === undefined ? null : v), t.nullish());
 const flag = z.preprocess((v) => (v === 'true' || v === 'yes' ? true : v === 'false' || v === 'no' ? false : v), z.boolean({ error: 'Choose Yes or No.' }));
 
@@ -94,7 +95,7 @@ const receiptShape = z.object({
   payee: z.string().trim().min(2, 'Enter the vendor name.').max(160),
   vendorAddress: optional(z.string().trim().max(300)),
   vendorTin: optional(z.string().trim().max(30).refine((s) => s === '' || /\d/.test(s), 'The TIN is made of numbers: 14 digits, written 000-000-000-00000.').transform(formatTin).refine((s) => s === '' || isCompleteTin(s), 'Enter the complete TIN: 14 digits, written 000-000-000-00000.').transform((s) => s || null)),
-  amount: z.coerce.number({ error: 'Enter a valid amount.' }).positive('Enter an amount greater than zero.').max(9_999_999.99, 'That amount is too large.').transform((n) => Math.round(n * 100) / 100),
+  amount: z.coerce.number({ error: 'Enter a valid amount.' }).positive('Enter an amount greater than zero.').max(9_999_999.99, 'That amount is too large.').transform(round2),
   transactionType: optional(z.enum(TRANSACTION_TYPES, { error: 'Choose Product or Service.' })),
   vatType: optional(z.enum(VAT_TYPES)),
   vatableAmount: optional(money('vatable amount')),
@@ -305,8 +306,34 @@ export const DEFAULT_COMPANY: Company = {
   name: 'SOLARA PHARMA CORP.', tin: '801-590-238-00000', address: 'U-1704 Empire Tower AIC Burgandy Bldg. ADB Ave. Ortigas Center, San Antonio, Pasig City',
 };
 
-/** A place a receipt can be charged to. An administrator keeps the list. */
+/**
+ * A choice under "Where to charge": a hospital or company, in a location, with or without a doctor. An administrator keeps the list.
+ * Doubled spaces are removed, so the same name typed twice is not listed as two places.
+ */
+const chargePart = (max: number, what: string) => z.string().trim().max(max, `Keep the ${what} under ${max} characters.`).transform((s) => s.replace(/\s+/g, ' '));
 export const chargeLocationSchema = z.object({
-  name: z.string().trim().min(2, 'Enter the name.').max(120, 'Keep the name under 120 characters.'),
+  location: chargePart(60, 'location').optional(),
+  hospital: chargePart(120, 'hospital or company').refine((s) => s.length >= 2, 'Enter the hospital or company.'),
+  doctor: chargePart(80, "doctor's name").optional(),
   isActive: z.boolean().optional(),
 });
+
+/**
+ * A change to a whole group at once: a location with everything under it, or one hospital with its doctors.
+ * `location` and `hospital` say which group it is now; the `to` fields say what it becomes, and `isActive` switches all of it.
+ */
+export const chargeGroupSchema = z.object({
+  location: chargePart(60, 'location'),
+  hospital: chargePart(120, 'hospital or company').optional(),
+  toLocation: chargePart(60, 'location').optional(),
+  toHospital: chargePart(120, 'hospital or company').refine((s) => s.length >= 2, 'Enter the hospital or company.').optional(),
+  isActive: z.boolean().optional(),
+}).refine((v) => v.toHospital === undefined || v.hospital !== undefined, 'Say which hospital or company to rename.');
+
+export interface ChargePlace { location: string; hospital: string; doctor: string }
+/** The one line a receipt, an export and a search show for a choice. */
+export const chargeName = (p: ChargePlace) => [p.location, p.hospital, p.doctor].filter(Boolean).join(' / ');
+const sameWords = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+export const sameHospital = (a: ChargePlace, b: ChargePlace) => sameWords(a.location, b.location) && sameWords(a.hospital, b.hospital);
+/** A hospital that has doctors listed cannot be chosen on its own: one of them has to be picked. */
+export const needsDoctor = (p: ChargePlace, all: ChargePlace[]) => !p.doctor && all.some((x) => !!x.doctor && sameHospital(x, p));

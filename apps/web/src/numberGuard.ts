@@ -8,10 +8,18 @@ const wholeNumber = (el: HTMLInputElement) => {
 };
 
 export function installNumberGuard() {
+  // The wheel over a number box that has the cursor steps its value: scrolling the page after typing 12.00 quietly made it 11.98. The box
+  // gives up the cursor first, so the page scrolls and the figure stays as typed.
+  document.addEventListener('wheel', (e) => {
+    const el = e.target;
+    if (el instanceof HTMLInputElement && el.type === 'number' && el === document.activeElement) el.blur();
+  }, { capture: true, passive: true });
   document.addEventListener('keydown', (e) => {
     const el = e.target;
     if (!(el instanceof HTMLInputElement) || el.type !== 'number' || e.ctrlKey || e.metaKey || e.altKey) return;
     if (['e', 'E', '+', '-'].includes(e.key) || ((e.key === '.' || e.key === ',') && wholeNumber(el))) e.preventDefault();
+    // In a money box the Up and Down arrows would add or take a centavo, as the wheel did. (The box's own little buttons are hidden in styles.css.)
+    if (el.step === '0.01' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) e.preventDefault();
   }, true);
   // Phone keyboards often send no key presses at all (the key is "Unidentified"), only the text being inserted, so the check above never sees an "e".
   // This one looks at the text itself, whichever way it arrives.

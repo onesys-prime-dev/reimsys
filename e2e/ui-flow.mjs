@@ -1,7 +1,7 @@
 // Drives the real UI in Chrome through the main journey. Needs the API (4000) and web app (5173) running.
 // Usage: node e2e/ui-flow.mjs [screenshot-dir]
 import { chromium } from 'playwright';
-import { fillQuickForm, pastCode, toLastStep } from './form-helpers.mjs';
+import { ensureBatch, fillQuickForm, pastCode, toLastStep } from './form-helpers.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -37,6 +37,7 @@ const payee = 'UI Flow Pharmacy ' + Date.now();
 console.log('Med Ref');
 const ana = await open('ana.reyes@example.com');
 await shot(ana.page, '1-medref-dashboard');
+await ensureBatch(ana.page);
 await ana.page.click('text=New receipt >> nth=0');
 await pastCode(ana.page);
 await ana.page.click('button:has-text("Next")');

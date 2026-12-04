@@ -3,7 +3,7 @@
 // Needs the API (4000) and the web app (5173), and the seed applied. Usage: node e2e/form-retry-ui.mjs
 import { chromium } from 'playwright';
 import { F, PNG, call, login, tag, today } from './payment-helpers.mjs';
-import { pastCode } from './form-helpers.mjs';
+import { chooseCharge, ensureBatch, pastCode } from './form-helpers.mjs';
 
 const ana = await login('ana.reyes@example.com');
 const browser = await chromium.launch({ channel: 'chrome' });
@@ -18,6 +18,7 @@ await p.fill('input[type=email]', 'ana.reyes@example.com');
 await p.fill('input[type=password]', 'Reimsys#2026');
 await p.click('button[type=submit]');
 await p.waitForSelector('.shell');
+await ensureBatch(p);
 
 const made = async (vendor) => (await call(ana, 'GET', `/receipts?pageSize=50&q=${encodeURIComponent(`"${vendor}"`)}`)).d.items;
 const forms = async (vendor) => (await call(ana, 'GET', '/form-drafts')).d.drafts.filter((d) => d.vendor === vendor);
@@ -34,7 +35,7 @@ async function fillNew(vendor) {
   await next();
   await p.getByLabel('Specific reason for spending').fill('Retry test');
   await p.getByRole('radio', { name: /^Fuel/ }).first().click();
-  await p.getByLabel('Choose where to charge').selectOption({ index: 1 });
+  await chooseCharge(p);
   await next();
   await p.setInputFiles('input[type=file][multiple]', { name: 'retry.png', mimeType: 'image/png', buffer: Buffer.concat([PNG, Buffer.from(vendor + Math.random())]) });
 }

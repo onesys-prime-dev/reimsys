@@ -2,6 +2,8 @@
 // import and export columns, reports, the PDF and the company settings.
 // Usage: node e2e/client-form.mjs
 import { isDeepStrictEqual } from 'node:util';
+// Today where the tester is: an older receipt would need an admin before it could be submitted.
+const DAY = new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 const BASE = process.env.API ?? 'http://localhost:4000/api';
 const PASSWORD = 'Reimsys#2026';
 let failed = 0, passed = 0;
@@ -39,7 +41,7 @@ const stamp = Date.now();
 
 // A complete answer for "BIR invoice: yes", vatable, no withholding.
 const full = (over = {}) => ({
-  birInvoice: true, invoiceUnderCompany: true, reasonForSpending: 'Clinic supplies for the week', classification: 'fuel', seenCompany: true, seenTin: true, seenAddress: true, receiptDate: '2026-10-12', invoiceNo: 'SI-' + stamp, payee: 'Form Test Pharmacy ' + stamp,
+  birInvoice: true, invoiceUnderCompany: true, reasonForSpending: 'Clinic supplies for the week', classification: 'fuel', seenCompany: true, seenTin: true, seenAddress: true, receiptDate: DAY, invoiceNo: 'SI-' + stamp, payee: 'Form Test Pharmacy ' + stamp,
   vendorAddress: 'Mandaue City, Cebu', vendorTin: '123-456-789-00000', amount: 1120, transactionType: 'product', vatType: 'vatable', vatableAmount: 1000, vatAmount: 120, withheld: false, vatExemptAmount: 0, discountAmount: 0, chargeLocationId: 1, ...over,
 });
 const codes = (r) => (r.data?.error?.issues ?? []).map((i) => i.path[0]);
@@ -61,7 +63,7 @@ const w1 = await ana.post('/receipts', full({ invoiceNo: 'W1-' + stamp, withheld
 check('withholding needs a rate and an amount when "Yes"', w1.status === 400 && ['whtRate', 'whtAmount'].every((k) => codes(w1).includes(k)), JSON.stringify(codes(w1)));
 const w = await ana.post('/receipts', full({ invoiceNo: 'W2-' + stamp, withheld: true, whtRate: 2, whtAmount: 20 }));
 check('withholding saved with rate and amount', w.status === 201 && w.data.receipt.form.whtRate === 2 && w.data.receipt.form.whtAmount === 20);
-const none = { birInvoice: false, receiptDate: '2026-10-12', payee: 'Form Test Corner ' + stamp, amount: 350 };
+const none = { birInvoice: false, receiptDate: DAY, payee: 'Form Test Corner ' + stamp, amount: 350 };
 const noneBad = await ana.post('/receipts', none);
 check('no BIR invoice still needs the address and the reason for spending', noneBad.status === 400 && ['vendorAddress', 'reasonForSpending', 'classification'].every((k) => codes(noneBad).includes(k)), JSON.stringify(codes(noneBad)));
 const noneOk = { ...none, vendorAddress: 'Mandaue City, Cebu', reasonForSpending: 'Water refills for the clinic', classification: 'meal_personal' };
@@ -100,7 +102,7 @@ check('the same vendor TIN and invoice no. is flagged as a possible duplicate', 
 console.log('\nEditing and the old receipts');
 const edit = await ana.req('PATCH', `/receipts/${r.id}`, full({ invoiceNo: 'E-' + stamp, vatAmount: 120 }));
 check('a draft can be edited', edit.status === 200 && edit.data.receipt.form.invoiceNo === 'E-' + stamp);
-const oldCsv = `payee,receipt_date,amount,category,description\nForm Test Old ${stamp},2026-10-10,150.25,Medicine,old template\n`;
+const oldCsv = `payee,receipt_date,amount,category,description\nForm Test Old ${stamp},${DAY},150.25,Medicine,old template\n`;
 const oldFile = new FormData(); oldFile.append('file', new Blob([oldCsv], { type: 'text/csv' }), 'old.csv');
 const oldPv = await ana.req('POST', '/imports', oldFile);
 check('the old import template still works', oldPv.status === 201 && oldPv.data.validRows === 1, JSON.stringify(oldPv.data));
@@ -114,9 +116,9 @@ check('and cannot be submitted until they are filled in', (await ana.post(`/rece
 console.log('\nThe full import template');
 const fullCsv = [
   'vendor,invoice_date,invoice_no,vendor_tin,vendor_address,gross_amount,type,bir_invoice,invoice_under_company,company_check,reason_for_spending,classification,vat_type,vatable_amount,vat_amount,withheld,wht_rate,wht_amount,description',
-  `Form Test Import A ${stamp},2026-10-10,IMP-1,111-222-333-00000,Cebu City,1120,product,yes,yes,yes,Clinic supplies,Other: Clinic supplies,vatable,1000,120,no,,,ok`,
-  `Form Test Import B ${stamp},2026-10-10,,,Cebu City,350,,no,,,Water refills,meal,,,,,,,no invoice`,
-  `Form Test Import C ${stamp},2026-10-10,IMP-3,,,500,product,yes,yes,no,Supplies,fuel,vatable,400,48,no,,,missing TIN and unticked`,
+  `Form Test Import A ${stamp},${DAY},IMP-1,111-222-333-00000,Cebu City,1120,product,yes,yes,yes,Clinic supplies,Other: Clinic supplies,vatable,1000,120,no,,,ok`,
+  `Form Test Import B ${stamp},${DAY},,,Cebu City,350,,no,,,Water refills,meal,,,,,,,no invoice`,
+  `Form Test Import C ${stamp},${DAY},IMP-3,,,500,product,yes,yes,no,Supplies,fuel,vatable,400,48,no,,,missing TIN and unticked`,
 ].join('\n') + '\n';
 const ff = new FormData(); ff.append('file', new Blob([fullCsv], { type: 'text/csv' }), 'full.csv');
 const fpv = await ana.req('POST', '/imports', ff);
@@ -162,13 +164,13 @@ const svc = await ana.post('/receipts', full({ transactionType: 'service', invoi
 check('a Service receipt can be created for the filter check', svc.status === 201, JSON.stringify(svc.data).slice(0, 160));
 const t = (await ana.get('/receipts?transactionType=service')).data;
 check('the list can be filtered by Product or Service', t.items.length > 0 && t.items.every((x) => x.transactionType === 'service'));
-const rep = await ana.post('/reports', { from: '2026-10-01', to: '2026-10-31', format: 'csv', transactionType: 'product' });
+const rep = await ana.post('/reports', { from: DAY, to: DAY, format: 'csv', transactionType: 'product' });
 const ready = await until(async () => { const x = (await ana.get('/reports')).data.reports.find((y) => y.id === rep.data.report.id); return x && x.status !== 'pending' ? x : null; });
 check('a report filtered by type is produced', ready?.status === 'ready', JSON.stringify(ready));
 const data = (await ana.get(`/reports/${rep.data.report.id}/data`)).data;
 check('the report shows VAT and withholding totals', data?.totals && data.totals.vat >= 120 && 'wht' in data.totals, JSON.stringify(data?.totals));
-const xl = await ana.post('/reports', { from: '2026-10-01', to: '2026-10-31', format: 'xlsx' });
-const pf = await ana.post('/reports', { from: '2026-10-01', to: '2026-10-31', format: 'pdf' });
+const xl = await ana.post('/reports', { from: DAY, to: DAY, format: 'xlsx' });
+const pf = await ana.post('/reports', { from: DAY, to: DAY, format: 'pdf' });
 const done = await until(async () => { const l = (await ana.get('/reports')).data.reports; const a = l.find((y) => y.id === xl.data.report.id), b = l.find((y) => y.id === pf.data.report.id); return a?.status !== 'pending' && b?.status !== 'pending' ? [a, b] : null; });
 check('Excel and PDF reports are produced too', done && done.every((x) => x.status === 'ready'), JSON.stringify(done));
 

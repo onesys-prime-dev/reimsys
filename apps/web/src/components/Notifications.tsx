@@ -42,7 +42,7 @@ export function NotificationBell() {
         <div className="panel" role="dialog" aria-label="Notifications">
           <div className="card-h"><h3>Notifications</h3><button className="btn sm ghost" disabled={!unread} onClick={() => read.mutate(undefined)}><Icon name="check" size={16} />Mark all read</button></div>
           {q.data?.items.length ? q.data.items.map((n) => (
-            <button key={n.id} className={`note ${n.read ? 'rd' : 'un'}`} onClick={() => { read.mutate([n.id]); setOpen(false); if (n.receiptId) nav(`/receipts/${n.receiptId}`); else if (n.batchId) nav(canViewBatches(can) ? `/batches/${n.batchId}` : '/receipts'); }}>
+            <button key={n.id} className={`note ${n.read ? 'rd' : 'un'}`} onClick={() => { read.mutate([n.id]); setOpen(false); if (n.receiptId) nav(`/receipts/${n.receiptId}`); else if (n.batchId) nav(canViewBatches(can) || can('receipt.create') ? `/batches/${n.batchId}` : '/receipts'); }}>
               <span className="dotp" />
               <span style={{ flex: 1, minWidth: 0 }}>{n.text}<br /><small>{ago(n.createdAt)}</small></span>
             </button>

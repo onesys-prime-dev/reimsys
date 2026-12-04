@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { canViewBatches, classificationText, cleanText, fixStepFor, issueLabel, issuesFor, STATUS_LABEL, TRANSACTION_LABEL, VAT_LABEL, type ReceiptAction, type ReturnIssueCode } from '@reimsys/shared';
+import { canViewBatches, classificationText, cleanText, fixStepFor, issueLabel, issuesFor, STATUS_LABEL, TRANSACTION_LABEL, VAT_LABEL, REQUEST_REASON_MAX, type ReceiptAction, type ReturnIssueCode } from '@reimsys/shared';
 import { ApiError, api, errMsg, fmtDate, fmtDateTime, money, printUrl } from '../api';
 import { useAuth } from '../auth';
-import { BatchPicker } from '../components/BatchPicker';
 import { Comments } from '../components/Comments';
 import { EvidenceViewer } from '../components/EvidenceViewer';
+import { OpenBatchButton, refreshBatches } from '../components/MyBatch';
 import { PayDialog } from '../components/PayDialog';
 import type { HistoryItem, ReceiptDetail } from '../types';
 import { Empty, Icon, isGone, LoadProblem, Modal, StatusPill, useToast } from '../ui';
@@ -39,7 +39,12 @@ export function ReceiptDetailPage() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [allHistory, setAllHistory] = useState(false);
   const [payOpen, setPayOpen] = useState(false);
-  const [pickBatch, setPickBatch] = useState(false);
+  // Submitting with no open batch asks first; asking an admin, and answering one, each take a few words.
+  const [askOpen, setAskOpen] = useState(false);
+  const [asking, setAsking] = useState<'ask' | 'reject' | null>(null);
+  // The request that was on screen when the admin began to say no.
+  const [answering, setAnswering] = useState<number | undefined>(undefined);
+  const [askEdit, setAskEdit] = useState(false);
 
   const q = useQuery({
     queryKey: ['receipt', id],
@@ -60,18 +65,33 @@ export function ReceiptDetailPage() {
 
   const refresh = () => { qc.invalidateQueries({ queryKey: ['receipt', id] }); qc.invalidateQueries({ queryKey: ['history', id] }); qc.invalidateQueries({ queryKey: ['receipts'] }); qc.invalidateQueries({ queryKey: ['dashboard'] }); };
   const act = useMutation({
-    mutationFn: ({ action, note, seen, issues }: { action: ReceiptAction; note?: string; seen?: Seen; issues?: ReturnIssueCode[] }) => api<{ receipt: ReceiptDetail }>(`/receipts/${id}/${action}`, { method: 'POST', body: { note, seen, issues, version: r!.version } }),
+    // thenEdit: the Edit button on a submitted receipt withdraws it and goes straight to the form.
+    mutationFn: ({ action, note, seen, issues }: { action: ReceiptAction; note?: string; seen?: Seen; issues?: ReturnIssueCode[]; thenEdit?: boolean }) => api<{ receipt: ReceiptDetail }>(`/receipts/${id}/${action}`, { method: 'POST', body: { note, seen, issues, version: r!.version } }),
     onSuccess: (d, v) => {
-      toast(COPY[v.action].ok); setModal(null);
+      toast(v.thenEdit ? 'It is a draft now. Submit it again when you are done.' : COPY[v.action].ok); setModal(null); setAskEdit(false);
+      // The form must be given the draft, or it would say this receipt can no longer be edited.
+      if (v.thenEdit) { qc.setQueryData(['receipt', id], d); refresh(); nav(`/receipts/${id}/edit`); return; }
       // Sending it back takes the receipt out of the approver's view, so go to the list instead of showing "not found".
       if (v.action === 'request') { qc.removeQueries({ queryKey: ['receipt', id] }); refresh(); nav('/receipts'); return; }
       qc.setQueryData(['receipt', id], d); refresh();
     },
-    onError: (e, v) => {
-      toast(errMsg(e), 'bad'); setModal(null); refresh();
-      // The chosen batch can no longer take it, so nothing was submitted: ask which one now.
-      if (v.action === 'submit' && e instanceof ApiError && (e.code === 'BATCH_NOT_OPEN' || e.code === 'BATCH_FULL')) { qc.invalidateQueries({ queryKey: ['batch-choices'] }); setPickBatch(true); }
+    onError: (e) => { toast(errMsg(e), 'bad'); setModal(null); setAskEdit(false); refreshBatches(qc); },
+  });
+  // The request to accept an older receipt: made or cancelled by its Med Ref, answered by an admin.
+  const request = useMutation({
+    mutationFn: ({ what, text, requestId }: { what: 'ask' | 'cancel' | 'accept' | 'reject'; text?: string; requestId?: number }) =>
+      what === 'ask' ? api<{ receipt?: ReceiptDetail }>(`/receipts/${id}/late-request`, { method: 'POST', body: { reason: text } })
+        : what === 'cancel' ? api<{ receipt?: ReceiptDetail }>(`/receipts/${id}/late-request`, { method: 'DELETE' })
+          : api<{ receipt?: ReceiptDetail }>(`/receipts/${id}/late-request/${what}`, { method: 'POST', body: what === 'reject' ? { note: text, requestId } : { requestId } }),
+    onSuccess: (d, v) => {
+      setAsking(null);
+      toast(v.what === 'ask' ? 'Sent to the admins. You will be told their answer.' : v.what === 'cancel' ? 'Request cancelled.' : v.what === 'accept' ? 'Accepted. It is now with the Checker.' : 'Not accepted. The Med Ref has been told.');
+      // A draft is private to its Med Ref: once answered with no, the admin cannot open it any more.
+      if (v.what === 'reject' && r?.status === 'draft') { qc.removeQueries({ queryKey: ['receipt', id] }); refreshBatches(qc); nav('/batches'); return; }
+      if (d.receipt) qc.setQueryData(['receipt', id], d);
+      refreshBatches(qc); qc.invalidateQueries({ queryKey: ['history', id] });
     },
+    onError: (e) => { setAsking(null); toast(errMsg(e), 'bad'); refreshBatches(qc); qc.invalidateQueries({ queryKey: ['history', id] }); },
   });
   const del = useMutation({
     mutationFn: () => api(`/receipts/${id}`, { method: 'DELETE' }),
@@ -79,8 +99,9 @@ export function ReceiptDetailPage() {
     onError: (e) => { toast(errMsg(e), 'bad'); setConfirmDelete(false); },
   });
   const copy = useMutation({
-    mutationFn: () => api<{ receipt: ReceiptDetail }>(`/receipts/${id}/copy`, { method: 'POST' }),
-    onSuccess: (d) => { toast('Copied into a new draft.'); qc.invalidateQueries({ queryKey: ['receipts'] }); nav(`/receipts/${d.receipt.id}`); },
+    mutationFn: () => api<{ receipt: ReceiptDetail; warnings: string[] }>(`/receipts/${id}/copy`, { method: 'POST' }),
+    // A file that could not be copied is named, so it is not missed before submitting.
+    onSuccess: (d) => { toast('Copied into a new draft.'); d.warnings.forEach((w) => toast(w, 'bad')); qc.invalidateQueries({ queryKey: ['receipts'] }); nav(`/receipts/${d.receipt.id}`); },
     onError: (e) => toast(errMsg(e), 'bad'),
   });
 
@@ -100,8 +121,14 @@ export function ReceiptDetailPage() {
   const fixUrl = (step: string | null) => `/receipts/${r.id}/edit${step ? `?step=${step}` : ''}`;
   const firstStep = r.returnIssues.map(fixStepFor).find((s) => s) ?? null;
   const modalCfg = modal ? COPY[modal] : null;
-  // The Med Ref chooses the batch of their own receipt until it is paid or disapproved.
-  const canPickBatch = r.encoder.id === me.id && can('receipt.create') && r.status !== 'paid' && r.status !== 'disapproved';
+  const waiting = r.lateRequest?.status === 'pending';
+  // Dated before the batch: it is not submitted but asked about. While a request waits there is nothing to submit.
+  const blocked = !!r.place?.blocked;
+  const shownActions = actions.filter((a) => !(a.action === 'submit' && (blocked || waiting)));
+  const mayAsk = blocked && !waiting && actions.some((a) => a.action === 'submit');
+  const submitNow = () => (r.place && !r.place.code ? setAskOpen(true) : act.mutate({ action: 'submit' }));
+  // A submitted receipt is not edited where it is (a Checker may be reading it): Edit takes it back first, so it follows Withdraw's rules.
+  const editByTakingBack = actions.some((a) => a.action === 'withdraw');
 
   return (
     <>
@@ -109,20 +136,58 @@ export function ReceiptDetailPage() {
       <div className="dh">
         <div className="ttl">
           <h1>{r.payee}</h1>
-          <div className="meta"><StatusPill status={r.status} /><span className="muted">{r.refNo}</span>{r.batch && (canViewBatches(can) ? <Link className="pill s-chk" to={`/batches/${r.batch.id}`} title="Open the batch" style={{ textDecoration: 'none' }}>Batch {r.batch.code}</Link> : <span className="muted">Batch {r.batch.code}</span>)}{r.batch && r.batchLateAt && <span className="pill late" title={'Added late: ' + (r.batchLateNote ?? '')} data-testid="late-pill">Added late: {r.batchLateNote}</span>}{r.wantBatch && <span className="pill s-draft" data-testid="want-batch">Joins {r.wantBatch.code} when submitted</span>}{canPickBatch && <button type="button" className="btn sm ghost" onClick={() => setPickBatch(true)} data-testid="pick-batch">{r.batch || r.wantBatch ? 'Change batch' : 'Choose batch'}</button>}<span className="amt-big">{money(r.amount)}</span></div>
+          <div className="meta"><StatusPill status={r.status} /><span className="muted">{r.refNo}</span>{r.batch && (canViewBatches(can) || r.isOwner ? <Link className="pill s-chk" to={`/batches/${r.batch.id}`} title="Open the batch" style={{ textDecoration: 'none' }}>Batch {r.batch.code}</Link> : <span className="muted">Batch {r.batch.code}</span>)}{r.batchLateAt && <span className="pill late" title={'Accepted late: ' + (r.batchLateNote ?? '')} data-testid="late-pill">Accepted late: {r.batchLateNote}</span>}{r.wantBatch && <span className="pill s-draft" data-testid="want-batch">Goes back to {r.wantBatch.code} when submitted</span>}<span className="amt-big">{money(r.amount)}</span></div>
         </div>
         <div className="actionbar">
           {r.canEdit && <Link className="btn" to={`/receipts/${r.id}/edit`}><Icon name="edit" size={18} />Edit</Link>}
+          {/* The batch is read again as the question opens: it may have closed since the page was loaded, and the warning depends on it. */}
+          {editByTakingBack && <button type="button" className="btn" disabled={act.isPending} onClick={() => { setAskEdit(true); void q.refetch(); }} data-testid="edit-submitted"><Icon name="edit" size={18} />Edit</button>}
           {r.canCopy && <button className="btn" onClick={() => copy.mutate()} disabled={copy.isPending}>Copy to new draft</button>}
           {r.canDelete && <button className="btn bad" onClick={() => setConfirmDelete(true)}><Icon name="x" size={18} />Delete draft</button>}
-          {actions.map((a) => {
+          {mayAsk && r.place!.code && <button type="button" className="btn pri" disabled={request.isPending} onClick={() => setAsking('ask')} data-testid="ask-accept"><Icon name="check" size={18} />Ask to accept it</button>}
+          {mayAsk && !r.place!.code && <OpenBatchButton />}
+          {shownActions.map((a) => {
             const c = COPY[a.action];
-            const click = () => (a.action === 'submit' ? act.mutate({ action: 'submit' }) : a.action === 'pay' ? setPayOpen(true) : setModal(a.action));
+            const click = () => (a.action === 'submit' ? submitNow() : a.action === 'pay' ? setPayOpen(true) : setModal(a.action));
             return <button key={a.action} className={`btn ${c.cls}`} disabled={act.isPending || needsView(a.action)} onClick={click}><Icon name={c.icon} size={18} />{a.action === 'submit' && r.status === 'returned' ? 'Resubmit' : c.label}</button>;
           })}
           {actions.some((a) => needsView(a.action)) && <span className="hint-line"><Icon name="eye" size={16} />Open the evidence first. The buttons unlock after you view it.</span>}
         </div>
       </div>
+
+      {mayAsk && (
+        <div className="callout warn" data-testid="date-blocked">
+          <Icon name="info" />
+          <div><b>Dated before your batch</b><span>This receipt is dated {fmtDate(r.receiptDate)}. {r.place!.code ? `Batch ${r.place!.code} takes receipts dated ${fmtDate(r.place!.openedOn!)} or later. If it really belongs there, ask an admin to accept it, with your reason.` : 'A batch opened today takes receipts from today only. Open a batch, then ask an admin to accept this one.'}{r.lateRequest?.status === 'rejected' ? '' : ' If the date is wrong, edit it.'}</span></div>
+        </div>
+      )}
+      {r.lateRequest?.status === 'rejected' && (
+        <div className="callout bad" data-testid="request-rejected">
+          <Icon name="x" />
+          <div><b>Not accepted{r.lateRequest.decidedBy ? ` by ${r.lateRequest.decidedBy}` : ''}</b><span>{r.lateRequest.decisionNote}</span></div>
+        </div>
+      )}
+      {waiting && !r.canAnswerRequest && (
+        <div className="callout" data-testid="request-pending">
+          <Icon name="info" />
+          <div><b>Waiting for an admin</b><span>Asked to be accepted into batch {r.lateRequest!.batchCode}: “{r.lateRequest!.reason}”. Changing the date or amount cancels the request.</span>
+            {r.isOwner && <button type="button" className="btn sm ghost" style={{ marginTop: 6 }} disabled={request.isPending} onClick={() => request.mutate({ what: 'cancel' })}>Cancel request</button>}</div>
+        </div>
+      )}
+      {waiting && r.canAnswerRequest && (
+        <div className="callout warn" data-testid="answer-request">
+          <Icon name="info" />
+          <div><b>{r.lateRequest!.requester} asks to include this older receipt in batch {r.lateRequest!.batchCode}</b><span>Dated {fmtDate(r.receiptDate)}. Reason: “{r.lateRequest!.reason}”</span><span>Look at the proof first. Accepting sends it to the Checker.</span>
+            <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+              <button type="button" className="btn sm ok" disabled={request.isPending} onClick={() => request.mutate({ what: 'accept', requestId: r.lateRequest!.id })} data-testid="accept-request">Accept</button>
+              <button type="button" className="btn sm bad" disabled={request.isPending} onClick={() => { setAnswering(r.lateRequest!.id); setAsking('reject'); }} data-testid="reject-request">Do not accept</button>
+            </span>
+          </div>
+        </div>
+      )}
+      {r.waitsForClose && r.status === 'approved' && (
+        <div className="callout" data-testid="pay-after-close"><Icon name="wallet" /><div><b>Not payable yet</b><span>Batch {r.batch!.code} is still open. Accounting can reimburse it once {r.isOwner ? 'you close' : `${r.encoder.name} closes`} the batch.</span></div></div>
+      )}
 
       {r.status === 'returned' && (r.lastNote || r.returnIssues.length > 0) && (
         <div className="callout warn">
@@ -235,6 +300,7 @@ export function ReceiptDetailPage() {
                   {r.form.birInvoice && <><dt>Invoice under the company</dt><dd>{r.form.invoiceUnderCompany === null ? 'Yes' : yn(r.form.invoiceUnderCompany)}</dd></>}
                   {r.form.classification && <><dt>Classification</dt><dd>{classificationText(r.form.classification, r.form.classificationOther)}</dd></>}
                   {r.form.reasonForSpending && <><dt>Reason for spending</dt><dd>{r.form.reasonForSpending}</dd></>}
+                  {r.form.chargeLocation && <><dt>Where to charge</dt><dd>{r.form.chargeLocation.name}</dd></>}
                   {r.form.birInvoice && r.form.invoiceUnderCompany !== false && (
                     <>
                       <dt>Company name seen</dt><dd>{seenText(r.form.seenCompany, r.form.checked?.company)}</dd>
@@ -279,16 +345,52 @@ export function ReceiptDetailPage() {
         </section>
       </div>
 
-      {pickBatch && <BatchPicker r={r} onClose={() => setPickBatch(false)} />}
+      {askOpen && (
+        <Modal title="Open a new batch?" onClose={() => setAskOpen(false)}>
+          <p>You have no open batch. Submitting opens one today and puts {r.refNo} in it. It takes receipts dated today or later until you close it.</p>
+          <div className="btns"><button type="button" className="btn" onClick={() => setAskOpen(false)}>Not yet</button><button type="button" className="btn pri" disabled={act.isPending} onClick={() => { setAskOpen(false); act.mutate({ action: 'submit' }); }} data-testid="confirm-open-batch">Open and submit</button></div>
+        </Modal>
+      )}
+      {asking && <ReasonModal
+        title={asking === 'ask' ? `Ask to accept ${r.refNo}` : 'Do not accept it'}
+        intro={asking === 'ask' ? `Say why a receipt dated ${fmtDate(r.receiptDate)} belongs in batch ${r.place?.code}. An admin reads this.` : 'The Med Ref will see your reason.'}
+        label={asking === 'ask' ? 'Why should it be accepted' : 'Why not'}
+        button={asking === 'ask' ? 'Send request' : 'Do not accept'}
+        max={REQUEST_REASON_MAX}
+        busy={request.isPending}
+        onClose={() => setAsking(null)}
+        onSubmit={(text) => request.mutate({ what: asking, text, requestId: asking === 'reject' ? answering : undefined })}
+      />}
       {confirmDelete && (
         <Modal title="Delete this draft?" onClose={() => setConfirmDelete(false)}>
           <p>{r.refNo} and its attached files will be removed for good. This cannot be undone.</p>
           <div className="btns"><button className="btn" onClick={() => setConfirmDelete(false)}>Keep it</button><button className="btn bad" disabled={del.isPending} onClick={() => del.mutate()}>Delete draft</button></div>
         </Modal>
       )}
+      {askEdit && (
+        <Modal title="Edit this receipt?" onClose={() => { if (!act.isPending) setAskEdit(false); }}>
+          <p>This takes {r.refNo} back from checking and opens the form. Submit it again when you are done: until then it is a draft and the Checker cannot see it.</p>
+          {r.batch && (r.batch.closedAt
+            ? <div className="callout warn" role="alert" data-testid="edit-batch-closed"><Icon name="info" /><div><b>Batch {r.batch.code} is closed</b><span>It goes back into it when you submit again, as long as the date and amount stay the same. If you change either, the date rule applies again.</span></div></div>
+            : <p data-testid="edit-batch-open">It leaves batch {r.batch.code} for now and goes back when you submit it again. If you change the date or amount, the date rule applies again.</p>)}
+          <div className="btns"><button className="btn" disabled={act.isPending} onClick={() => setAskEdit(false)}>Cancel</button><button className="btn pri" disabled={act.isPending || q.isFetching} onClick={() => act.mutate({ action: 'withdraw', thenEdit: true })}>Edit receipt</button></div>
+        </Modal>
+      )}
       {payOpen && <PayDialog payee={r.encoder.name} lines={[{ id: r.id, refNo: r.refNo, vendor: r.payee, amount: r.amount, version: r.version }]} onClose={() => setPayOpen(false)} onDone={() => { setPayOpen(false); refresh(); }} />}
       {modal && modalCfg && <NoteModal receipt={r} action={modal} cfg={modalCfg} required={r.actions.find((a) => a.action === modal)?.note === 'required'} busy={act.isPending} onClose={() => setModal(null)} onSubmit={(note, seen, issues) => act.mutate({ action: modal, note, seen, issues })} />}
     </>
+  );
+}
+
+/** A few words that are required: why an older receipt should be accepted, or why not. */
+function ReasonModal({ title, intro, label, button, max, busy, onClose, onSubmit }: { title: string; intro: string; label: string; button: string; max: number; busy: boolean; onClose: () => void; onSubmit: (text: string) => void }) {
+  const [text, setText] = useState('');
+  return (
+    <Modal title={title} onClose={onClose}>
+      <p>{intro}</p>
+      <label className="f"><span>{label}</span><textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Required" maxLength={max} autoFocus /></label>
+      <div className="btns"><button type="button" className="btn" onClick={onClose}>Cancel</button><button type="button" className="btn pri" disabled={cleanText(text).length < 4 || busy} onClick={() => onSubmit(cleanText(text))}>{button}</button></div>
+    </Modal>
   );
 }
 

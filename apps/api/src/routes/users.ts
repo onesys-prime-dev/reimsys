@@ -5,7 +5,7 @@ import { prisma } from '../db.js';
 import { audit } from '../lib/audit.js';
 import { conflict, forbidden, notFound } from '../lib/errors.js';
 import { hashPassword, temporaryPassword } from '../lib/password.js';
-import { sendPasswordLink } from '../lib/passwordLinks.js';
+import { cancelPasswordLinks, sendPasswordLink } from '../lib/passwordLinks.js';
 import { userRow } from '../lib/serialize.js';
 import { requireAuth, requirePerm } from '../middleware/auth.js';
 import { intParam } from '../lib/query.js';
@@ -46,6 +46,14 @@ async function isManager(userId: number) {
   );
 }
 
+/** The person being acted on. Nobody sees or changes the account of someone ranked above them. */
+async function manageable(actor: { role: { rank: number } }, id: number) {
+  const target = await prisma.user.findUnique({ where: { id }, include });
+  if (!target) throw notFound('User not found.');
+  if (target.role.rank > actor.role.rank) throw forbidden('You can only manage users at or below your own rank.');
+  return target;
+}
+
 usersRouter.get('/', async (req, res) => {
   const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   const where: Prisma.UserWhereInput = {};
@@ -81,9 +89,7 @@ usersRouter.patch('/:id', async (req, res) => {
   const id = idParam(req.params.id);
   const data = updateUserSchema.parse(req.body);
   const actor = req.auth!.user;
-  const target = await prisma.user.findUnique({ where: { id }, include });
-  if (!target) throw notFound('User not found.');
-  if (target.role.rank > actor.role.rank) throw forbidden('You can only manage users at or below your own rank.');
+  const target = await manageable(actor, id);
 
   let newRole = target.role;
   if (data.roleId !== undefined && data.roleId !== target.roleId) {
@@ -113,7 +119,11 @@ usersRouter.patch('/:id', async (req, res) => {
     },
     include,
   });
-  if (deactivating) await prisma.session.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } });
+  if (deactivating) {
+    await prisma.session.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } });
+    // Also for good: switching the account on again must not bring an old emailed link back to life.
+    await cancelPasswordLinks(id);
+  }
 
   const changes: string[] = [];
   if (data.name && data.name !== target.name) changes.push('name');
@@ -130,21 +140,18 @@ usersRouter.patch('/:id', async (req, res) => {
 
 usersRouter.post('/:id/reset-password', async (req, res) => {
   const id = idParam(req.params.id);
-  const actor = req.auth!.user;
-  const target = await prisma.user.findUnique({ where: { id }, include });
-  if (!target) throw notFound('User not found.');
-  if (target.role.rank > actor.role.rank) throw forbidden('You can only manage users at or below your own rank.');
+  const target = await manageable(req.auth!.user, id);
   const temp = temporaryPassword();
   await prisma.user.update({ where: { id }, data: { passwordHash: await hashPassword(temp), mustChangePassword: true, failedAttempts: 0, lockedUntil: null } });
   await prisma.session.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } });
+  await cancelPasswordLinks(id);
   await audit(req, { action: 'user.password_reset', entityType: 'user', entityId: id, summary: `Reset password for ${target.name}` });
   res.json({ temporaryPassword: temp });
 });
 
 usersRouter.post('/:id/unlock', async (req, res) => {
   const id = idParam(req.params.id);
-  const target = await prisma.user.findUnique({ where: { id } });
-  if (!target) throw notFound('User not found.');
+  const target = await manageable(req.auth!.user, id);
   await prisma.user.update({ where: { id }, data: { failedAttempts: 0, lockedUntil: null } });
   await audit(req, { action: 'user.unlocked', entityType: 'user', entityId: id, summary: `Unlocked ${target.name}` });
   res.json({ ok: true });
@@ -152,6 +159,7 @@ usersRouter.post('/:id/unlock', async (req, res) => {
 
 usersRouter.get('/:id/sessions', async (req, res) => {
   const id = idParam(req.params.id);
+  await manageable(req.auth!.user, id);
   const rows = await prisma.session.findMany({
     where: { userId: id, revokedAt: null, expiresAt: { gt: new Date() } },
     orderBy: { lastSeenAt: 'desc' },
@@ -161,8 +169,7 @@ usersRouter.get('/:id/sessions', async (req, res) => {
 
 usersRouter.delete('/:id/sessions', async (req, res) => {
   const id = idParam(req.params.id);
-  const target = await prisma.user.findUnique({ where: { id } });
-  if (!target) throw notFound('User not found.');
+  const target = await manageable(req.auth!.user, id);
   const r = await prisma.session.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } });
   await audit(req, { action: 'user.sessions_revoked', entityType: 'user', entityId: id, summary: `Signed ${target.name} out of ${r.count} device${r.count === 1 ? '' : 's'}` });
   res.json({ revoked: r.count });

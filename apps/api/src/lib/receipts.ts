@@ -3,6 +3,7 @@ import { amountTerm, dateTerm, labelMatches, likeSafe, searchTerms, availableAct
 import { prisma } from '../db.js';
 import { forbidden, notFound } from './errors.js';
 import { getSettings } from './appSettings.js';
+import { isoDate, placeOf, waitsForClose } from './batches.js';
 import type { AuthContext } from '../types.js';
 
 /** Which receipts this user may see. Driven by permissions, not role names. */
@@ -23,8 +24,8 @@ export const receiptInclude = {
   encoder: { select: { id: true, name: true } },
   document: true,
   chargeLocation: { select: { id: true, name: true } },
-  batch: { select: { id: true, code: true, name: true, closedAt: true, cutoffAt: true, cutoffDoneAt: true } },
-  wantBatch: { select: { id: true, code: true, name: true } },
+  batch: { select: { id: true, code: true, name: true, closedAt: true, openedOn: true } },
+  wantBatch: { select: { id: true, code: true, name: true, closedAt: true } },
   payment: { include: { recordedBy: { select: { id: true, name: true } } } },
 } satisfies Prisma.ReceiptInclude;
 
@@ -68,16 +69,19 @@ export function receiptBrief(r: ReceiptRow) {
     checkedAt: r.checkedAt,
     updatedAt: r.updatedAt,
     docNo: r.document?.docNo ?? null,
-    batch: r.batch,
+    batch: r.batch ? { ...r.batch, openedOn: r.batch.openedOn ? isoDate(r.batch.openedOn) : null } : null,
+    // Set when an admin accepted a receipt dated before the batch was opened: when, and the reason the Med Ref gave.
     batchLateAt: r.batchLateAt,
     batchLateNote: r.batchLateNote,
-    // A draft's chosen batch: it joins when submitted.
+    // The batch a withdrawn draft goes back to when it is sent again.
     wantBatch: r.wantBatch,
   };
 }
 
 export async function loadVisible(auth: AuthContext, id: number) {
-  const r = await prisma.receipt.findFirst({ where: { AND: [{ id }, visibleWhere(auth)] }, include: receiptInclude });
+  // An admin answering a request has to open the receipt, which is still a draft and so in nobody's lists.
+  const asked: Prisma.ReceiptWhereInput[] = auth.permissions.has('batch.override') ? [{ lateRequests: { some: { status: 'pending' } } }] : [];
+  const r = await prisma.receipt.findFirst({ where: { AND: [{ id }, { OR: [visibleWhere(auth), ...asked] }] }, include: receiptInclude });
   if (!r) throw notFound('Receipt not found.');
   return r;
 }
@@ -96,8 +100,21 @@ export async function receiptDetail(auth: AuthContext, r: ReceiptRow) {
     where: { AND: [visibleWhere(auth), { id: { not: r.id }, status: { not: 'disapproved' }, OR: [...sameInvoice, { payee: r.payee, amount: r.amount, receiptDate: r.receiptDate }] }] },
     select: { id: true, refNo: true, status: true, encoder: { select: { name: true } } }, orderBy: { id: 'desc' }, take: 3,
   });
+  const open = canEditReceipt(status);
+  // Where it would go if it were submitted now, for the person who submits it.
+  const place = open && isOwner && auth.permissions.has('receipt.create') ? await placeOf(r) : null;
+  const asked = open && (isOwner || auth.permissions.has('batch.override'))
+    ? await prisma.batchRequest.findFirst({ where: { receiptId: r.id }, include: { batch: { select: { code: true } }, requester: { select: { name: true } }, decidedBy: { select: { name: true } } }, orderBy: { id: 'desc' } })
+    : null;
+  const held = waitsForClose(r.batch);
   return {
     ...receiptBrief(r),
+    place: place ? { batchId: place.batch?.id ?? null, code: place.batch?.code ?? null, openedOn: place.openedOn, blocked: place.blocked, stays: place.stays, returning: place.returning, exempt: r.dateRuleExempt } : null,
+    // A cancelled request is no news to anyone.
+    lateRequest: asked && (asked.status === 'pending' || asked.status === 'rejected') ? { id: asked.id, status: asked.status as 'pending' | 'rejected', reason: asked.reason, batchCode: asked.batch.code, requester: asked.requester.name, decidedBy: asked.decidedBy?.name ?? null, decisionNote: asked.decisionNote, createdAt: asked.createdAt } : null,
+    canAnswerRequest: asked?.status === 'pending' && auth.permissions.has('batch.override') && asked.requesterId !== auth.user.id,
+    // Accounting cannot pay it while its batch is open.
+    waitsForClose: held,
     description: r.description,
     form: receiptForm(r),
     warnings: receiptWarnings({ birInvoice: r.birInvoice, amount: Number(r.amount), vendorTin: r.vendorTin, vatType: r.vatType, vatableAmount: dec(r.vatableAmount), vatAmount: dec(r.vatAmount), vatExemptAmount: dec(r.vatExemptAmount), withheld: r.withheld, whtRate: dec(r.whtRate), whtAmount: dec(r.whtAmount) }, getSettings()),
@@ -110,7 +127,7 @@ export async function receiptDetail(auth: AuthContext, r: ReceiptRow) {
     createdAt: r.createdAt,
     isOwner,
     canEdit: isOwner && auth.permissions.has('receipt.create') && canEditReceipt(status),
-    actions: availableActions(status, auth.permissions, isOwner).filter((t) => t.action !== 'undo' || (r.decidedById === auth.user.id && !!r.decidedAt && Date.now() - r.decidedAt.getTime() <= getSettings().undoMinutes * 60_000)).map((t) => ({ action: t.action, note: t.note })),
+    actions: availableActions(status, auth.permissions, isOwner).filter((t) => !(held && t.action === 'pay')).filter((t) => t.action !== 'undo' || (r.decidedById === auth.user.id && !!r.decidedAt && Date.now() - r.decidedAt.getTime() <= getSettings().undoMinutes * 60_000)).map((t) => ({ action: t.action, note: t.note })),
     evidence: evidence.map((e) => ({ id: e.id, fileName: e.fileName, mime: e.mime, size: e.size, createdAt: e.createdAt })),
     document: r.document ? { id: r.document.id, docNo: r.document.docNo, status: r.document.status } : null,
     payment: r.payment ? {

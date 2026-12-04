@@ -1,6 +1,6 @@
 // Exploratory pass: acts like each role, tries awkward things, and reports anything suspicious.
 // Needs API (4000) and web (5173) running. Usage: node e2e/explore.mjs [screenshot-dir]
-import { fillQuickForm, toLastStep } from './form-helpers.mjs';
+import { fillQuickForm, pastCode, toLastStep } from './form-helpers.mjs';
 import { chromium } from 'playwright';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -84,6 +84,7 @@ await step(ana, 'receipt of someone else', async (p) => {
 await step(ana, 'form validation', async (p) => {
   await p.goto('/receipts/new'); await p.waitForSelector('form');
   await p.waitForSelector('.steps');
+  await pastCode(p);
   await p.getByRole('radio', { name: /^No/ }).first().click(); await p.click('button:has-text("Next")');
   if ((await p.locator('.steph').innerText()) !== 'Invoice details') flag('medref', 'form', '"No BIR invoice" did not go straight to the invoice screen');
   await p.getByLabel('Vendor complete address').fill('Test Street');
@@ -343,6 +344,10 @@ await step(qa, 'forced password change', async (p) => {
   await p.fill('input[autocomplete="new-password"] >> nth=0', 'QaTester2026');
   await p.fill('input[autocomplete="new-password"] >> nth=1', 'QaTester2026');
   await p.click('button:has-text("Update password")');
+  // A new person reads and accepts the privacy notice before the app opens.
+  await p.waitForSelector('h1:has-text("Privacy notice")', { timeout: 8000 });
+  await p.check('input[type=checkbox]');
+  await p.click('button:has-text("I agree, continue")');
   await p.waitForSelector('.shell', { timeout: 8000 });
   await p.goto('/receipts/new'); await p.waitForSelector('form');
 }, [400]);
@@ -392,8 +397,8 @@ for (const [who, email, pages] of [
         await p.goto(u); await p.waitForSelector('.page'); await p.waitForTimeout(700);
         const o = await overflowX(p);
         if (o > 1) flag(who, `${u} @${size.width}px`, `page scrolls sideways by ${o}px`);
-        const clipped = await p.evaluate(() => [...document.querySelectorAll('.page *')].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.right > window.innerWidth + 2 && !e.closest('.matrix, .scroll, .tabs, .evtabs, .stage'); }).length);
-        if (clipped) flag(who, `${u} @${size.width}px`, `${clipped} element(s) extend past the screen edge`);
+        const clipped = await p.evaluate(() => [...document.querySelectorAll('.page *')].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.right > window.innerWidth + 2 && !e.closest('.matrix, .scroll, .tabs, .evtabs, .stage') && !(() => { for (let a = e.parentElement; a && !a.classList.contains('page'); a = a.parentElement) { const x = getComputedStyle(a).overflowX; if ((x === 'auto' || x === 'scroll') && a.getBoundingClientRect().right <= window.innerWidth + 2) return true; } return false; })(); }).map((e) => `${e.tagName.toLowerCase()}.${[...e.classList].join('.')} "${(e.textContent ?? '').trim().slice(0, 30)}" +${Math.round(e.getBoundingClientRect().right - window.innerWidth)}px`));
+        if (clipped.length) flag(who, `${u} @${size.width}px`, `${clipped.length} element(s) extend past the screen edge: ${clipped.slice(0, 4).join(' | ')}`);
         if (size.width === 390 && u === '/access') await shot(p, `x-${who}-access-phone`);
       });
     }

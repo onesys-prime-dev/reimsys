@@ -31,7 +31,8 @@ import { Avatar, Icon } from './ui';
 
 const isForm = (p: string) => p === '/receipts/new' || /^\/receipts\/\d+\/edit$/.test(p);
 
-function titleFor(path: string) {
+function titleFor(path: string, ownBatchOnly: boolean) {
+  if (path === '/batches' && ownBatchOnly) return 'My batch';
   if (path === '/') return 'Dashboard';
   if (path === '/receipts/new') return 'New receipt';
   if (path === '/receipts/import') return 'Import receipts';
@@ -52,7 +53,7 @@ function Shell() {
     { to: '/', label: 'Dashboard', icon: 'home', show: true },
     { to: '/receipts', label: own ? 'My receipts' : 'Receipts', icon: 'file', show: can('receipt.create') || can('receipt.view_all') || can('review.decide') || can('payment.mark') },
     { to: '/pay', label: 'Ready to pay', icon: 'wallet', show: can('payment.mark') },
-    { to: '/batches', label: 'Batches', icon: 'batch', show: canViewBatches(can) },
+    { to: '/batches', label: canViewBatches(can) ? 'Batches' : 'My batch', icon: 'batch', show: canViewBatches(can) || can('receipt.create') },
     { to: '/receipts/new', label: 'New receipt', icon: 'plus', show: can('receipt.create') },
     { to: '/reports', label: 'Reports', icon: 'chart', show: can('report.generate') },
     { to: '/access', label: 'Access', icon: 'shield', show: can('user.manage') || can('role.manage') },
@@ -79,7 +80,7 @@ function Shell() {
       </aside>
       <div className="main">
         <header className="top">
-          <div className="t">{titleFor(loc.pathname)}</div>
+          <div className="t">{titleFor(loc.pathname, !canViewBatches(can))}</div>
           <LiveLight state={live} />
           <button className="iconbtn" onClick={() => nav('/help')} aria-label="Help" title="Help"><Icon name="info" /></button>
           <NotificationBell />
@@ -87,7 +88,7 @@ function Shell() {
           <button className="iconbtn" onClick={() => signOut()} aria-label="Sign out"><Icon name="logout" /></button>
         </header>
         <SessionGuard />
-        <main className={`page ${['/receipts', '/pay', '/audit', '/access', '/batches'].includes(loc.pathname) || loc.pathname.startsWith('/reports/') ? 'fit' : ''} ${loc.pathname === '/' ? 'dash' : ''} ${loc.pathname === '/reports' ? 'rfit' : ''} ${isForm(loc.pathname) ? 'narrow' : ''} ${loc.pathname === '/tax-impact' ? 'wide' : ''}`}>
+        <main className={`page ${['/receipts', '/pay', '/audit', '/access'].includes(loc.pathname) || loc.pathname.startsWith('/reports/') ? 'fit' : ''} ${loc.pathname === '/' ? 'dash' : ''} ${loc.pathname === '/reports' ? 'rfit' : ''} ${isForm(loc.pathname) ? 'narrow' : ''} ${loc.pathname === '/tax-impact' ? 'wide' : ''}`}>
           <Suspense fallback={<div className="empty">Loading…</div>}>
           <Routes>
             <Route path="/" element={<DashboardPage />} />
@@ -98,8 +99,8 @@ function Shell() {
             <Route path="/receipts/:id" element={<ReceiptDetailPage />} />
             <Route path="/receipts/:id/edit" element={<ReceiptFormPage />} />
             <Route path="/pay" element={can('payment.mark') ? <ReadyToPayPage /> : <Navigate to="/" replace />} />
-            <Route path="/batches" element={canViewBatches(can) ? <BatchesPage /> : <Navigate to="/" replace />} />
-            <Route path="/batches/:id" element={canViewBatches(can) ? <BatchDetailPage /> : <Navigate to="/" replace />} />
+            <Route path="/batches" element={canViewBatches(can) || can('receipt.create') ? <BatchesPage /> : <Navigate to="/" replace />} />
+            <Route path="/batches/:id" element={canViewBatches(can) || can('receipt.create') ? <BatchDetailPage /> : <Navigate to="/" replace />} />
             <Route path="/reports/:id" element={can('report.generate') ? <ReportViewPage /> : <Navigate to="/" replace />} />
             <Route path="/reports" element={can('report.generate') ? <ReportsPage /> : <Navigate to="/" replace />} />
             <Route path="/profile" element={<ProfilePage />} />

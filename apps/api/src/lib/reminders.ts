@@ -2,6 +2,7 @@ import { REMINDER_LABEL, REMINDER_PERMISSION, peso, reminderStage, whoToRemind, 
 import { config } from '../config.js';
 import { prisma } from '../db.js';
 import { getSettings, settingsReady } from './appSettings.js';
+import { payableSince, waitsForClose } from './batches.js';
 import { queueEmail } from './email.js';
 import { renderEmail } from './emailTemplates.js';
 import { notify } from './notify.js';
@@ -18,13 +19,15 @@ async function overdue(now: Date): Promise<(Waiting & { stage: ReminderStage; da
   const rules = getSettings();
   const rows = await prisma.receipt.findMany({
     where: { status: { in: ['submitted', 'checked', 'approved', 'returned'] } },
-    select: { id: true, refNo: true, payee: true, amount: true, status: true, encoderId: true, checkedById: true, decidedById: true, submittedAt: true, checkedAt: true, decidedAt: true, updatedAt: true },
+    select: { id: true, refNo: true, payee: true, amount: true, status: true, encoderId: true, checkedById: true, decidedById: true, submittedAt: true, checkedAt: true, decidedAt: true, updatedAt: true, batch: { select: { closedAt: true } } },
     orderBy: { id: 'asc' },
   });
   const out: (Waiting & { stage: ReminderStage; days: number })[] = [];
   for (const r of rows) {
     const stage = reminderStage(r.status);
-    const since = (stage === 'check' ? r.submittedAt : stage === 'decide' ? r.checkedAt : stage === 'pay' ? r.decidedAt : r.updatedAt) ?? r.updatedAt;
+    // Nothing to pay while the batch is open, and the wait to be paid starts when the Med Ref closes it.
+    if (stage === 'pay' && waitsForClose(r.batch)) continue;
+    const since = stage === 'pay' ? payableSince(r.decidedAt ?? r.updatedAt, r.batch) : (stage === 'check' ? r.submittedAt : stage === 'decide' ? r.checkedAt : r.updatedAt) ?? r.updatedAt;
     const days = (now.getTime() - since.getTime()) / DAY;
     const due = whoToRemind(r.status, days, rules);
     if (due) out.push({ id: r.id, refNo: r.refNo, payee: r.payee, amount: Number(r.amount), status: r.status, since, encoderId: r.encoderId, checkedById: r.checkedById, decidedById: r.decidedById, stage: due, days: Math.floor(days) });

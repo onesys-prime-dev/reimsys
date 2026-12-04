@@ -40,5 +40,16 @@ export function tool(name, env) {
   return name;
 }
 
+/**
+ * Keeps the newest `keep` backups in a folder and deletes the older ones. Only folders named like a backup (20261202-153000) are touched,
+ * so anything else kept in the same place stays. Returns the names deleted.
+ */
+export function pruneBackups(folder, keep) {
+  const all = fs.readdirSync(folder).filter((n) => /^\d{8}-\d{6}$/.test(n)).sort();
+  const old = all.slice(0, Math.max(0, all.length - keep));
+  for (const name of old) fs.rmSync(path.join(folder, name), { recursive: true, force: true });
+  return old;
+}
+
 export const connArgs = (c) => [`--host=${c.host}`, `--port=${c.port}`, `--user=${c.user}`];
 export const withPassword = (env, c) => ({ ...env, ...(c.password ? { MYSQL_PWD: c.password } : {}) });

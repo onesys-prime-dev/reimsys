@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom';
 import { RECEIPT_STATUSES, STATUS_LABEL, batchWaitingText, canViewBatches, type ReceiptStatus } from '@reimsys/shared';
 import { ago, api, money } from '../api';
 import { useAuth } from '../auth';
-import type { BatchSummary, ReceiptBrief } from '../types';
+import { MyBatchCard } from '../components/MyBatch';
+import type { BatchRequestItem, BatchSummary, ReceiptBrief } from '../types';
 import { Empty, Icon } from '../ui';
 import { ReceiptRow } from './Receipts';
 import { TaxImpactSummary } from './TaxImpact';
@@ -14,6 +15,8 @@ interface Dash {
   queueTitle: string;
   queueTotal: number;
   paidThisMonth: { count: number; total: number };
+  /** For Accounting: approved and not held back by an open batch. */
+  payable: { count: number; total: number } | null;
   queue: ReceiptBrief[];
   activity: { id: number; actor: string; summary: string; receiptId: number | null; refNo: string | null; createdAt: string }[];
 }
@@ -26,16 +29,29 @@ const BLURB: Record<string, string> = {
   admin: 'A read-only view of the whole system.',
 };
 
-/** Open batches with receipts waiting for this person. Shown only when there are some. */
+/** Batches with receipts waiting for this person (to pay: closed ones). Shown only when there are some. */
 function BatchesWaiting() {
-  const q = useQuery({ queryKey: ['batches', 'open'], queryFn: () => api<{ batches: BatchSummary[] }>('/batches?state=open') });
+  const q = useQuery({ queryKey: ['batches', 'all'], queryFn: () => api<{ batches: BatchSummary[] }>('/batches?state=all') });
   const list = (q.data?.batches ?? []).filter((b) => batchWaitingText(b.waiting));
   if (!list.length) return null;
   return (
     <div className="callout ok" data-testid="batches-waiting"><Icon name="batch" /><div>
       <b>{list.length === 1 ? 'A batch is waiting for you' : `${list.length} batches are waiting for you`}</b>
-      {list.slice(0, 4).map((b) => <span key={b.id} style={{ display: 'block' }}><Link to={`/batches/${b.id}`} style={{ color: 'inherit', textDecoration: 'underline' }}>{b.code}{b.name ? ` · ${b.name}` : ''}</Link>: {batchWaitingText(b.waiting)}</span>)}
+      {list.slice(0, 4).map((b) => <span key={b.id} style={{ display: 'block' }}><Link to={`/batches/${b.id}`} style={{ color: 'inherit', textDecoration: 'underline' }}>{b.code}{b.owner ? ` · ${b.owner.name}` : b.name ? ` · ${b.name}` : ''}</Link>: {batchWaitingText(b.waiting)}</span>)}
       {list.length > 4 && <span style={{ display: 'block' }}><Link to="/batches" style={{ color: 'inherit', textDecoration: 'underline' }}>See all {list.length}</Link></span>}
+    </div></div>
+  );
+}
+
+/** For admins: older receipts Med Refs are asking to have accepted. */
+function RequestsWaiting() {
+  const q = useQuery({ queryKey: ['batch-requests'], queryFn: () => api<{ requests: BatchRequestItem[] }>('/batches/requests') });
+  const n = q.data?.requests.filter((r) => !r.own).length ?? 0;
+  if (!n) return null;
+  return (
+    <div className="callout warn" data-testid="requests-callout"><Icon name="info" /><div>
+      <b>{n === 1 ? 'An older receipt is waiting for your answer' : `${n} older receipts are waiting for your answer`}</b>
+      <span><Link to="/batches" style={{ color: 'var(--accent)' }}>See them</Link></span>
     </div></div>
   );
 }
@@ -68,8 +84,8 @@ export function DashboardPage() {
       { label: 'Approved, not paid', value: money(d.data?.sums.approved ?? 0), to: '/receipts' },
       { label: 'Paid', value: money(d.data?.sums.paid ?? 0), to: '/receipts' },
     ] : kind === 'pay' ? [
-      { label: 'To pay', value: n('approved'), to: '/pay', alert: true },
-      { label: 'Waiting to be paid', value: money(d.data?.sums.approved ?? 0), to: '/pay' },
+      { label: 'To pay', value: d.data?.payable?.count ?? 0, to: '/pay', alert: true },
+      { label: 'Waiting to be paid', value: money(d.data?.payable?.total ?? 0), to: '/pay' },
       { label: 'Paid this month', value: money(d.data?.paidThisMonth.total ?? 0), to: '/receipts' },
       { label: 'Paid', value: n('paid'), to: '/receipts' },
     ] : [
@@ -90,6 +106,8 @@ export function DashboardPage() {
         {tiles.map((t) => <Link key={t.label} className={`tile ${t.alert ? 'alert' : ''}`} to={t.to}><small>{t.label}</small><b>{d.data ? t.value : '–'}</b></Link>)}
       </div>
 
+      {can('receipt.create') && <MyBatchCard />}
+      {can('batch.override') && <RequestsWaiting />}
       {canViewBatches(can) && <BatchesWaiting />}
 
       <TaxImpactSummary />

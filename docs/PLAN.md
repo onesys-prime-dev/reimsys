@@ -90,6 +90,7 @@ Required on the dev machine: Node.js LTS (20+), npm or pnpm, XAMPP MySQL/MariaDB
 ## 5b. Added after the first release
 
 - **Withdraw:** a Med Ref can pull a submitted receipt back to Draft (only while nobody has checked it). Checkers are told.
+- **Edit while waiting:** on a submitted receipt the owner also has **Edit**. It asks first, then does a Withdraw and opens the form; the receipt is never changed while it is submitted. The question warns when the receipt is in a closed batch, because withdrawing takes it out of that batch for good.
 - **Delete draft:** a draft can be deleted by its owner, files included. Anything submitted must be withdrawn first.
 - **Possible duplicate warning:** a receipt with the same payee, amount and date as another receipt the viewer can see gets a warning with a link.
 - **Per-person liquidation reports**, **editable email templates and look**, **email account set up in the app**, **test mode for email**, and the **REIMSYS** name and logo.
@@ -707,4 +708,80 @@ The client's Google Form asks "New Reimbursement Code?" first. In REIMSYS that c
 - **An answer that never arrives** (the server did the work, the page did not hear): creating sends a key kept with the unfinished form, so a repeat returns the receipt already made (`lib/createOnce.ts`, remembered in the `sequence` table, per person); a photo sent again is left as it is instead of refused; and a submit that went through is recognised and opens the receipt.
 - No database change.
 - Tests: `e2e/search-batch-choice-ui.mjs`, `e2e/search-batch-choice-flow.mjs`, `e2e/form-retry-ui.mjs`.
-- **Still to do:** the Word guide (Section 4 "Which batch").
+- The Word guide was updated with the change below, which replaces this one.
+
+## Med Ref's own batch (built 2026-12-04)
+
+Each Med Ref has their own batch. They open it, send receipts into it and close it. Closing is the signal to Accounting to reimburse.
+
+**This replaces** Accounting-made batches, the fill rule, cutoffs, cutoff schedules, late additions and the New / Existing choice on step 1 (the sections "Batches", "Batch cutoffs", "A Med Ref chooses the batch" and "Reimbursement code on step 1" above).
+
+### Opening and closing
+- Only the Med Ref opens and closes their batch. One open batch per person at a time. The code stays as now (B-2026-000004).
+- **Open batch** is a button the Med Ref presses. Submitting with no open batch asks "Open a new batch?" and opens it on yes. Saving a draft opens nothing.
+- No fixed period: a batch runs from the day it is opened to the day it is closed. There is no automatic closing and no reminder, because nothing is reimbursed until the batch is closed.
+- **Close batch** is refused when the batch is empty, or while the Med Ref has an unsubmitted draft dated on or after its opening day. A draft started by mistake can be deleted.
+- Closing with a request still waiting warns first; the request is then cancelled and has to be sent again in the next batch.
+- A closed batch takes no new receipts. Only an admin can reopen it, and only while the Med Ref has no other open batch.
+
+### Receipt date rule
+- A receipt joins the open batch only when its receipt date is **on or after the day the batch was opened** (read in the system time zone, Asia/Manila).
+- Anything older is blocked, including receipts dated between two batches and receipts older than the first-ever batch. This is meant as discipline for the Med Ref.
+- The form says so as soon as the date is entered; the server enforces it on submit.
+
+### Request to accept an older receipt
+- A blocked receipt has **Ask to accept it**, with a required explanation. It stays a draft while it waits.
+- **Who answers:** Admin and Super Admin only (permission `batch.override`, which also allows reopening). Nobody answers their own request.
+- **Accepted:** the receipt is submitted into the Med Ref's open batch, marked **Late** with the explanation, and goes to the checker.
+- **Rejected:** it stays a draft, and the Med Ref sees the admin's reason.
+- Changing the date or amount cancels the request or the acceptance.
+- Both sides get a bell notice. The request, answer and who answered are audited.
+
+### Checking, approving and reimbursing
+- Receipts are **checked and approved while the batch is still open**, one by one as they arrive, as now. "Check all" and "Approve all" on the batch page stay.
+- **Accounting can reimburse only after the batch is closed.** The server refuses payment of a receipt in an open batch, and Ready to pay and the payment reminders leave it out.
+- After closing, approved receipts can be paid without waiting for returned or reserved ones; those are paid once approved.
+- A batch holds one person, so paying a batch records one payment.
+
+### Returned, withdrawn and disapproved
+- A returned receipt stays in its batch, even after closing, and is sent again without a new request. If its date is changed to before the batch's opening day, the date rule applies again.
+- A withdrawn receipt keeps its place: sending it again puts it back in the same batch, even if that batch has closed, as long as the date and amount are unchanged.
+- A disapproved receipt stays in the batch as a record.
+
+### Changes needed
+- **Database:** on `batch`, add `ownerId` (empty for old batches) and a unique `openOwnerId` (set while open, cleared on close), so two taps can never open two batches. New table `batchrequest` (receipt, batch, explanation, date and amount asked about, status, who answered, answer, times). New migration with its rollback file and grants for the app login.
+- **API:** open and close own batch; make, answer and cancel a request; date rule on submit; closed-batch rule in `lib/payments.ts` (the one place payments are recorded).
+- **Screens:** the Med Ref's batch with Open and Close; step 1 of the form shows the open batch; the date warning and request; a request list for admins; "batch still open" on receipts Accounting cannot pay yet. Computer and phone, dark mode.
+- **Removed:** New batch, adding and removing receipts by hand, Add late, the Cutoff schedules tab, the cutoff worker and the `batch_cutoff` email.
+- **Help and the Word guide** rewritten for batches.
+
+### Moving over from the old batches
+- Old batches stay viewable as history. Open ones are closed when the change goes live, and running schedules are switched off.
+- Receipts approved before the change, with or without an old batch, stay payable.
+- No tables are dropped.
+
+### Build order
+1. Shared rules (date rule, open and close, request) with unit tests.
+2. Migration and API, with an end-to-end API check, including two opens at once, payment refused while open, and requests answered by the wrong person.
+3. Screens, with a browser check on computer and phone.
+4. Remove the old batch features and their tests.
+5. Help, Word guide, privacy and audit review.
+
+### Decided before building
+- The Close rule is as written above: not empty, and no unsubmitted draft dated on or after the opening day.
+- A receipt bought on the closing day, after closing, follows the date rule: if the next batch is opened on a later day, it needs a request there.
+- Admins import past receipts without the date rule.
+- Receipts not yet submitted at go-live are accepted once without a request.
+
+### Added while building
+- If a Med Ref can no longer close their batch (account switched off, or given a role that does not encode receipts), an admin can, and unsent drafts do not hold it back.
+- Accounting is told when a batch is closed. While it is open, an approval does not send them "ready to pay".
+- Payment reminders count the wait from the later of approval and closing.
+
+### Database and rollback
+- Migration `20261204000000_medrep_batches`; rollback in `docs/rollback-medrep-batches.sql`; grants in `docs/db-grants.sql`.
+- Deploy: `prisma migrate deploy`, then the seed with `SEED_DEMO=false` (adds `batch.override`), then `node scripts/grant-app-user.mjs` for the new `batchrequest` table.
+- The old cutoff and schedule columns and tables are kept and no longer written.
+
+### Tests
+- `e2e/batch-flow.mjs`, `e2e/batch-ui.mjs`, `e2e/search-flow.mjs`, `e2e/search-ui.mjs`, `e2e/new-features-roles.mjs`; unit tests in `packages/shared/test/batches.test.ts`.

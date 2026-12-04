@@ -44,7 +44,7 @@ ok('can open the list of receipts', list.s === 200);
 const tax = await call(boss, 'GET', '/dashboard/tax-impact');
 ok('sees every employee in the tax figures', tax.s === 200 && tax.d.scope === 'all');
 ok('can browse the audit log and the email log', (await call(boss, 'GET', '/audit')).s === 200 && (await call(boss, 'GET', '/email-log')).s === 200);
-ok('can edit categories, where to charge and the settings', (await call(boss, 'POST', '/charge-locations', { name: 'Admin Test ' + stamp })).s === 201 && (await call(boss, 'GET', '/settings/mail')).s === 200);
+ok('can edit categories, where to charge and the settings', (await call(boss, 'POST', '/charge-locations', { hospital: 'Admin Test ' + stamp })).s === 201 && (await call(boss, 'GET', '/settings/mail')).s === 200);
 const r = await (async () => { const d = await makeDraft(U, 'ana', 'Admin sees', 120); const s = await call(U.ana, 'POST', `/receipts/${d.id}/submit`, { version: d.version }); return s.d.receipt; })();
 ok('can open evidence of someone else\'s receipt', (await fetch(`${B}/receipts/${r.id}/evidence/${r.evidence[0].id}/file?mode=view`, { headers: H(boss, false) })).status === 200);
 ok('cannot check, approve or pay it', (await call(boss, 'POST', `/receipts/${r.id}/check`, { version: r.version, seen: { company: true, tin: true, address: true } })).s === 403 && (await call(boss, 'POST', `/receipts/${r.id}/approve`, { version: r.version })).s === 403);

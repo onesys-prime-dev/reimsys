@@ -2,7 +2,7 @@
 // Usage: node e2e/tax-form-ui.mjs
 import { chromium } from 'playwright';
 import fs from 'node:fs';
-import { completeLastPage, chooseCharge, pastCode } from './form-helpers.mjs';
+import { completeLastPage, chooseCharge, ensureBatch, pastCode } from './form-helpers.mjs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -43,6 +43,7 @@ for (const [label, size] of [['computer', { width: 1280, height: 900 }], ['phone
   const errors = [];
   p.on('pageerror', (e) => errors.push(String(e)));
   await p.goto('/'); await p.fill('input[type=email]', 'ana.reyes@example.com'); await p.fill('input[type=password]', 'Reimsys#2026'); await p.click('button[type=submit]'); await p.waitForSelector('.shell');
+  await ensureBatch(p);
 
   console.log(' Vendor TIN');
   await toInvoice(p);
