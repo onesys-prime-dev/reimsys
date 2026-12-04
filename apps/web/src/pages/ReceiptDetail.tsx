@@ -316,7 +316,9 @@ export function ReceiptDetailPage() {
                       <dt>VAT-exempt amount</dt><dd>{r.form.vatExemptAmount === null ? '-' : money(r.form.vatExemptAmount)}</dd>
                       <dt>Discount</dt><dd>{r.form.discountAmount === null ? '-' : money(r.form.discountAmount)}</dd>
                       <dt>Tax withheld</dt><dd>{yn(r.form.withheld)}</dd>
-                      {r.impact.computable && r.impact.difference > 0 && r.form.withheld !== null && <><dt>{r.form.withheld ? 'Potential savings' : 'Potential loss'}</dt><dd>{money(r.impact.difference)} <small className="muted">potential, not verified: {r.impact.rate}% of the VAT</small></dd></>}
+                      {r.impact.computable && r.impact.difference > 0 && r.form.withheld !== null && <><dt>{r.form.withheld ? 'Potential savings' : 'Potential loss'}</dt><dd>{money(r.impact.difference)} <br /><small className="muted">Estimate only. {r.form.withheld
+                        ? `With withholding, the ${r.impact.rate}% applies to ${money(r.impact.net)} (${money(r.impact.ifYes)}) instead of ${money(r.impact.gross)} (${money(r.impact.ifNo)}).`
+                        : `Without withholding, the ${r.impact.rate}% applies to ${money(r.impact.gross)} (${money(r.impact.ifNo)}) instead of ${money(r.impact.net)} (${money(r.impact.ifYes)}).`}</small></dd></>}
                       {r.form.withheld && <><dt>Withholding</dt><dd>{r.form.whtRate}% · {r.form.whtAmount === null ? '-' : money(r.form.whtAmount)}</dd></>}
                     </>
                   )}
