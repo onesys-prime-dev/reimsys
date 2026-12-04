@@ -231,7 +231,7 @@ jobs:
 
       - name: Install dependencies and run database migrations
         run: |
-          ssh $SSH_OPTS "$REMOTE" bash -s -- "$DEPLOY_PATH" <<'REMOTE_SCRIPT'
+          ssh $SSH_OPTS "$REMOTE" bash -s -- "$DEPLOY_PATH" "$DEPLOY_ENV" <<'REMOTE_SCRIPT'
           # Non-interactive SSH does not load ~/.bashrc, so load nvm (where node, pnpm
           # and pm2 live on the server) before anything else. Done before "set -u"
           # because nvm.sh uses unset variables.
@@ -246,6 +246,10 @@ jobs:
           # Roles, rights and categories are data, not structure, so a migration does not add them. The seed adds whatever is missing (a new role,
           # a new right) and never overwrites edits made on the Access screen. SEED_DEMO=false: no demo accounts are ever created on a server.
           SEED_DEMO=false pnpm exec tsx prisma/seed.ts
+          # Made-up "Where to charge" places for testing. Staging only, never production. Added once; a failure does not stop the deploy.
+          if [ "$2" = "staging" ]; then
+            pnpm exec tsx prisma/sample-places.ts || echo "::warning::The sample places were not added (see above)."
+          fi
           # A new table has no rights for the system's limited login until an administrator grants them. This does not stop the deploy; it says
           # which tables are affected and what to run, so a missing grant is seen here and not first by a user.
           cd "$1"
