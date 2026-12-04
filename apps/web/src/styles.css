@@ -152,6 +152,9 @@ small,.muted{color:var(--muted)}
 .search input{padding-left:36px}
 input[type=text],input[type=email],input[type=password],input[type=date],input[type=number],input[type=tel],input[type=time],input[type=search],input[type=datetime-local],select,textarea{width:100%;border:1px solid var(--line);background:var(--surface);border-radius:9px;padding:9px 12px;min-height:42px}
 textarea{min-height:92px;resize:vertical}
+/* A money box has no little up and down buttons: one stray click changed the figure by a centavo (see numberGuard.ts). */
+input[type=number][step="0.01"]{appearance:textfield;-moz-appearance:textfield}
+input[type=number][step="0.01"]::-webkit-inner-spin-button,input[type=number][step="0.01"]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
 input:disabled{background:var(--soft);color:var(--muted)}
 label.f,div.cut-f{display:flex;flex-direction:column;gap:6px;font-weight:600;font-size:.84rem;min-width:0}
 label.f .hint,div.cut-f .hint{font-weight:400;color:var(--muted)}
@@ -785,23 +788,6 @@ tr.sub td{background:var(--soft);font-size:.86rem}
 /* the red * on a question the form requires, as in the Google Form */
 i.req{color:var(--bad);font-style:normal;font-weight:700}
 .draftstat{margin:2px 0 0;min-height:1.2em;font-size:.8rem;color:var(--muted)}
-/* the batch dropdown and its search */
-.bs{display:grid;gap:6px}
-.bs-btn{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:10px 18px 10px 16px;border:1px solid var(--line);border-radius:12px;background:var(--surface);text-align:left;line-height:1.35;cursor:pointer}
-.bs-btn:hover:not(:disabled){border-color:var(--muted)}
-.bs-btn[aria-expanded=true]{border-color:var(--accent)}
-.bs-btn:disabled{cursor:default;opacity:.6}
-.bs-btn span{flex:1;min-width:0;overflow-wrap:anywhere}
-.bs small{display:block;font-size:.8rem;font-weight:400}
-.bs-btn i{flex:none;width:7px;height:7px;margin-top:-4px;border:solid var(--muted);border-width:0 2px 2px 0;rotate:45deg}
-.bs-btn[aria-expanded=true] i{margin-top:4px;rotate:225deg}
-.bs-pop{border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:0 12px 32px rgba(0,0,0,.12);padding:8px;display:grid;gap:6px}
-.bs .bs-pop ul{list-style:none;margin:0;padding:0;max-height:min(300px,45vh);overflow-y:auto}
-.bs .bs-pop li{margin:0;padding:9px 12px;border-radius:8px;line-height:1.35;overflow-wrap:anywhere;cursor:pointer}
-.bs .bs-pop li.on{background:var(--soft)}
-.bs .bs-pop li[aria-selected=true]{background:var(--accent-soft);font-weight:600}
-.bs .bs-pop li[aria-disabled]{color:var(--muted);cursor:default}
-.bs-none{padding:6px 12px 8px;font-size:.9rem;color:var(--muted)}
 /* unfinished forms above a new one: one line each, the amounts in a column */
 .drafts{margin-bottom:14px;overflow:hidden}
 .drafts .card-h small{display:block;font-size:.85rem}
@@ -977,19 +963,87 @@ tr.ev-flag td:first-child{box-shadow:inset 3px 0 0 var(--warn)}
 }
 .ev-r .ev-calc{grid-column:1/-1;white-space:normal;overflow:visible;font-size:.8rem;line-height:1.4}
 .ev-r .ev-calc b{display:inline;color:var(--ink)}
-/* batch cutoffs: the rule fields, the cutoff panel on a batch, and the schedule cards */
-.cut-rule{display:grid;gap:14px}
-.cut-rule .seg{flex-wrap:wrap;width:fit-content;max-width:100%}
-.cut-panel{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;justify-content:space-between}
-.cut-panel .cut-when{display:grid;gap:4px;min-width:0;flex:1 1 260px}
-.cut-panel .btns{display:flex;gap:8px;flex-wrap:wrap}
 .pill.late{background:var(--warn-soft);color:var(--warn);border:0;cursor:pointer;font:inherit;font-size:.78rem;font-weight:700}
-.sched-days{display:flex;gap:6px;flex-wrap:wrap}
-.sched-days .btn{min-width:44px;justify-content:center}
 span.pill.late{white-space:normal;max-width:100%;overflow-wrap:anywhere}
-/* a receipt on the batch page: its tags (late, waiting for you) and the remove button sit beside it, or under it on a phone */
+/* a receipt on the batch page: its tags (late, waiting for you) sit beside it, or under it on a phone */
 .bat-line{display:flex;align-items:center}
+/* a Med Ref's own batch: what it holds, and the button to open or close it beside it, or under it on a phone */
+.mybatch{display:flex;gap:14px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
+.mybatch-what{display:grid;gap:4px;min-width:0;flex:1 1 240px}
+.mybatch-what a{color:var(--accent)}
+.mybatch-btns{display:flex;gap:8px;flex-wrap:wrap}
+@media(max-width:600px){.mybatch-btns,.mybatch-btns .btn{width:100%;justify-content:center}}
 .bat-main{flex:1;min-width:0}
 .bat-tags{display:flex;align-items:center;gap:6px;padding-right:8px;flex-shrink:0}
 .bat-tags:empty{display:none}
 @media(max-width:600px){.bat-line{flex-wrap:wrap}.bat-main{flex-basis:100%}.bat-tags{width:100%;justify-content:flex-end;padding:0 12px 10px;margin-top:-4px}}
+
+/* Where to charge: three linked fields that can be typed into, side by side where there is room. */
+.charge{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:12px;align-items:start}
+.combo{scroll-margin-top:calc(var(--topH) + 12px)}
+.combo-box{position:relative}
+.combo-box>input{padding-right:38px;text-overflow:ellipsis}
+.combo-x{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:32px;height:32px;border:0;background:none;color:var(--muted);font-size:1.25rem;line-height:1;cursor:pointer;border-radius:8px}
+.combo-list{position:absolute;z-index:30;left:0;right:0;top:calc(100% + 4px);max-height:260px;overflow:auto;overscroll-behavior:contain;margin:0;padding:4px;list-style:none;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.18)}
+.combo-list.up{top:auto;bottom:calc(100% + 4px)}
+.combo-list li{display:flex;flex-direction:column;justify-content:center;min-height:40px;padding:7px 10px;border-radius:7px;cursor:pointer;font-weight:400;overflow-wrap:anywhere}
+.combo-list li small{color:var(--muted)}
+.combo-list li[aria-selected=true]{font-weight:600}
+.combo-list li.on{background:var(--accent-soft)}
+.combo-list li.combo-none{cursor:default;color:var(--muted);font-size:.86rem}
+
+/* Where to charge, in App settings: three linked columns, in the order the form asks (location, hospital or company, doctor). */
+.cl{display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+.cl-bar{display:flex;gap:10px 18px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+/* Room for the magnifier: the general rule for search boxes would put the words under it. */
+.cl-bar .search{max-width:none}
+.cl-bar .search input{padding-left:36px}
+.cl-check{display:flex;gap:8px;align-items:center;font-size:.86rem;color:var(--muted);cursor:pointer}
+.cl-cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:12px;align-items:stretch}
+.cl-col{display:flex;flex-direction:column;min-width:0;border:1px solid var(--line);border-radius:12px;overflow:hidden;scroll-margin-top:calc(var(--topH) + 8px)}
+.cl-col-h{display:flex;gap:8px;align-items:baseline;padding:11px 12px;background:var(--soft);border-bottom:1px solid var(--line);min-width:0}
+.cl-col-h b{white-space:nowrap}
+.cl-col-h small{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.cl-addrow{display:flex;gap:6px;padding:10px;border-bottom:1px solid var(--line)}
+.cl-addrow input{flex:1;min-width:0}
+.cl-addrow .btn{padding-inline:12px}
+.cl-list{flex:1;min-height:150px;max-height:380px;overflow-y:auto;overscroll-behavior:contain;padding:6px;display:flex;flex-direction:column;gap:4px}
+.cl-item{display:flex;align-items:center;gap:6px;padding-right:8px;border-radius:9px;border:1px solid transparent;flex:none}
+.cl-item:hover{background:var(--soft)}
+.cl-item.on{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 35%,transparent)}
+.cl-pick{flex:1;min-width:0;display:grid;gap:1px;text-align:left;background:none;border:0;padding:8px 4px 8px 10px;min-height:48px;align-content:center;color:inherit;font:inherit;overflow-wrap:anywhere}
+button.cl-pick{cursor:pointer}
+.cl-pick small{color:var(--muted);font-size:.78rem}
+.cl-item.on .cl-pick>span{font-weight:700}
+.cl-item.off .cl-pick>span{color:var(--muted);text-decoration:line-through}
+.cl-icon{flex:none;width:34px;height:34px;display:grid;place-items:center;border:0;background:none;border-radius:8px;color:var(--muted);cursor:pointer}
+.cl-icon:hover{background:var(--surface);color:var(--ink)}
+.cl-edit{display:grid;gap:8px;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--surface);flex:none}
+.cl-act{display:flex;gap:8px;justify-content:flex-end}
+.cl-none{margin:6px 8px;color:var(--muted);font-size:.84rem}
+.cl-found{display:flex;flex-direction:column;gap:4px;max-height:430px;overflow-y:auto}
+.cl-found button{display:flex;justify-content:space-between;gap:10px;align-items:center;text-align:left;min-height:42px;padding:8px 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:inherit;font:inherit;cursor:pointer;flex:none;overflow-wrap:anywhere}
+.cl-found button:hover{border-color:var(--accent)}
+.cl-found small{color:var(--muted)}
+@media(max-width:900px){.cl-cols{grid-template-columns:minmax(0,1fr)}.cl-list{min-height:0;max-height:300px}}
+
+/* Payment methods, in App settings: a numbered list that can be reordered. */
+.pm{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+.pm-list{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.pm-list li{display:flex;align-items:center;gap:6px;padding:8px 10px}
+.pm-list li+li{border-top:1px solid var(--line)}
+.pm-list li input{flex:1;min-width:0}
+.pm-list li input[aria-invalid=true]{border-color:var(--bad)}
+.pm-n{flex:none;width:26px;height:26px;margin-right:4px;border-radius:50%;display:grid;place-items:center;background:var(--soft);color:var(--muted);font-size:.8rem;font-weight:700}
+.pm-first.none{visibility:hidden}
+.pm-first{flex:none;font-size:.74rem;font-weight:700;color:var(--accent);background:var(--accent-soft);border-radius:99px;padding:3px 10px;white-space:nowrap}
+.pm-icon{flex:none;width:34px;height:34px;display:grid;place-items:center;border:0;background:none;border-radius:8px;color:var(--muted);cursor:pointer}
+.pm-icon:hover:not(:disabled){background:var(--soft);color:var(--ink)}
+.pm-icon.remove:hover:not(:disabled){background:var(--bad-soft);color:var(--bad)}
+.pm-icon:disabled{opacity:.3;cursor:default}
+.pm-icon.up svg{transform:rotate(90deg)}
+.pm-icon.down svg{transform:rotate(-90deg)}
+.pm-foot{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.pm-save{display:flex;align-items:center;gap:8px;margin-left:auto}
+.pm-unsaved{color:var(--warn);font-weight:600}
+@media(max-width:600px){.pm-first{display:none}.pm-n{display:none}.pm-list li{gap:2px;padding:6px}.pm-icon{width:32px}}

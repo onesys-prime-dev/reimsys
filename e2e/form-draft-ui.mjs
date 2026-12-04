@@ -1,7 +1,7 @@
 // What is typed on the reimbursement form is saved on the server as it goes, even half filled, so leaving by mistake loses nothing and the form can be
 // continued from another device. Needs the API (4000) and web app (5173). Usage: node e2e/form-draft-ui.mjs
 import { chromium } from 'playwright';
-import { pastCode } from './form-helpers.mjs';
+import { chooseCharge, pastCode } from './form-helpers.mjs';
 
 const browser = await chromium.launch({ channel: 'chrome' });
 let failed = 0;
@@ -118,7 +118,7 @@ await p.getByLabel('Vendor complete address').fill('Cebu');
 await p.getByLabel(/Amount paid to vendor/).fill('120'); await next();
 await p.getByLabel('Specific reason for spending').fill('Water');
 await p.getByRole('radio', { name: /^Fuel/ }).first().click();
-await p.getByLabel('Choose where to charge').selectOption({ index: 1 }); await saved(); await next();
+await chooseCharge(p); await saved(); await next();
 ok('one draft while filling in', (await drafts()).length === 1);
 await p.click('button:has-text("Save draft")');
 await p.waitForURL(/\/receipts\/\d+$/);

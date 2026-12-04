@@ -97,6 +97,15 @@ const pdf = await fetch(`${B}/documents/${(await get(U.ana, made.A.r.id)).docume
 check('the Med Ref can download the document of their own receipt', pdf.status === 200 && (await pdf.arrayBuffer()).byteLength > 1000);
 check("and cannot open the document of someone else's receipt", (await fetch(`${B}/documents/${(await get(U.mark, made.B.r.id)).document.id}/file`, { headers: H(U.ana, false) })).status === 404);
 
+/* ---- each Med Ref closes their batch: Accounting pays only after that ---- */
+let closedAll = true;
+for (const k of ['A', 'B', 'C', 'D']) {
+  const batchId = (await get(U[made[k].owner], made[k].r.id)).batch?.id;
+  const res = await call(U[made[k].owner], 'POST', `/batches/${batchId}/close`, {});
+  if (res.s >= 300 && res.d?.error?.code !== 'BATCH_CLOSED') { closedAll = false; console.log('    ', res.d?.error?.message); }
+}
+check('each Med Ref closes the batch holding their receipts', closedAll);
+
 /* ---- Accounting ---- */
 console.log('\n5. Accounting pays');
 const methods = (await call(U.rica, 'GET', '/payments/methods')).d.methods;

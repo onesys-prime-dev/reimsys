@@ -77,6 +77,8 @@ describe('live updates', () => {
   it('does not make everyone refresh because someone signed in', () => {
     const a = fakeClient(1);
     announceWrite('User', 'update', { where: { id: 3 }, data: { lastLoginAt: new Date(), failedAttempts: 0, lockedUntil: null } });
+    // the try is counted before the password is looked at
+    announceWrite('User', 'updateMany', { where: { id: 3, failedAttempts: { lt: 5 } }, data: { failedAttempts: { increment: 1 } } });
     vi.advanceTimersByTime(500);
     expect(a.changes()).toEqual([]);
   });

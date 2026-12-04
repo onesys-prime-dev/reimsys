@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SEARCH_MAX_TERMS, amountTerm, batchChoiceSchema, dateTerm, labelMatches, likeSafe, listQuerySchema, searchTerms } from '../src/index';
+import { SEARCH_MAX_TERMS, amountTerm, dateTerm, labelMatches, likeSafe, listQuerySchema, searchTerms } from '../src/index';
 
 describe('what someone types in the search box', () => {
   it('splits it into words, each searched on its own', () => {
@@ -47,6 +47,8 @@ describe('amounts, dates and names in a search', () => {
     expect(dateTerm('2026-11-20')).toBe('2026-11-20');
     expect(dateTerm('20/11/2026')).toBeNull();
     expect(dateTerm('2026-13-45')).toBeNull();
+    // a day that is not on the calendar is not read as the next month's
+    expect(dateTerm('2026-02-30')).toBeNull();
   });
   it('status, type and classification words find receipts with them', () => {
     expect(labelMatches('approved').statuses).toEqual(['approved']); // not "Disapproved"
@@ -54,15 +56,6 @@ describe('amounts, dates and names in a search', () => {
     expect(labelMatches('meal').classifications).toEqual(['meal_personal', 'representation_meal']);
     expect(labelMatches('serv').types).toEqual(['service']);
     expect(labelMatches('ab')).toEqual({ statuses: [], classifications: [], types: [] });
-  });
-});
-
-describe('a Med Ref choosing the batch', () => {
-  it('a batch, or none', () => {
-    expect(batchChoiceSchema.parse({ batchId: 4 }).batchId).toBe(4);
-    expect(batchChoiceSchema.parse({ batchId: null }).batchId).toBeNull();
-    expect(batchChoiceSchema.safeParse({}).success).toBe(false);
-    expect(batchChoiceSchema.safeParse({ batchId: 0 }).success).toBe(false);
   });
 });
 

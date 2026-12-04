@@ -1,4 +1,4 @@
-import { cut } from './text';
+import { cut, isRealDay } from './text';
 import { CLASSIFICATIONS, CLASSIFICATION_LABEL, RECEIPT_STATUSES, STATUS_LABEL, type ReceiptStatus } from './receipts';
 
 /**
@@ -40,7 +40,7 @@ export function amountTerm(t: string): { gte: number; lt: number } | null {
 }
 
 /** A date typed as 2026-11-20. */
-export const dateTerm = (t: string): string | null => (/^\d{4}-\d{2}-\d{2}$/.test(t) && !Number.isNaN(new Date(`${t}T00:00:00Z`).getTime()) ? t : null);
+export const dateTerm = (t: string): string | null => (isRealDay(t) ? t : null);
 
 /** Statuses, classifications and types whose names start with (or, for classifications, contain) the word. Short words match nothing here. */
 export function labelMatches(t: string) {

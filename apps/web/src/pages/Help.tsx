@@ -36,7 +36,7 @@ const STATUSES: [string, string][] = [
   ['Submitted', 'Sent for checking. Waiting for the Checker.'],
   ['Returned', 'The Checker sent it back with what to fix. The Med Ref fixes it and sends it again.'],
   ['Checked', 'The Checker verified it. Waiting for the Approver.'],
-  ['Approved', 'The Approver said yes. A reimbursement document is made. Waiting for Accounting to pay.'],
+  ['Approved', 'The Approver said yes. A reimbursement document is made. Accounting pays it once its batch is closed.'],
   ['Reserved', 'The Approver put it on hold (with a note) until something is sorted out.'],
   ['Disapproved', 'The Approver said no, with a reason. This is final.'],
   ['Paid', 'Accounting paid it and kept the proof of payment.'],
@@ -65,18 +65,26 @@ export function HelpPage() {
       <h3>Make a receipt</h3>
       <Steps items={[
         <>Press <b>New receipt</b>. Answer the questions one step at a time. The steps follow the reimbursement form, and skip what the answers make unnecessary.</>,
-        <><b>Reimbursement code:</b> leave it at <b>New</b> (no batch yet), or choose <b>Existing</b> and pick an open batch.</>,
+        <><b>Reimbursement code:</b> this step shows the batch the receipt will go into. Its code is the reimbursement code. With no open batch, press <b>Open batch</b>, or carry on and you are asked when you submit.</>,
         <><b>Reimbursement details:</b> say whether the invoice is BIR-registered. If it is not, only the date, vendor, address and amount are needed.</>,
         <><b>Invoice details:</b> copy what is on the invoice. Beside the questions that have one, press the small <b>i</b> button to see a sample invoice with the place to look marked. Press outside the picture or <b>Close</b> to go back. The vendor TIN takes numbers only; the dashes are put in for you.</>,
         <><b>VAT details:</b> say whether the invoice is vatable, then the vatable amount, VAT, VAT-exempt amount and discount (write 0 when there is none). Then answer <b>Tax withheld?</b>. With <b>Yes</b> the amounts must add up and you add the withholding rate and amount on the next step. With <b>No</b> the form shows a potential loss in yellow: it is an estimate, not a verified figure.</>,
-        <><b>Reason for spending:</b> say why the money was spent, pick what it was for, and choose where to charge it.</>,
+        <><b>Reason for spending:</b> say why the money was spent, pick what it was for, and choose where to charge it: the location, then the hospital or company, then the doctor if it has doctors listed. Type in a box to search. Ask an administrator to add one that is missing.</>,
         <><b>Proof and review:</b> add the photo or PDF. Press <b>Scan receipt</b> to take the picture with the camera: lay the receipt flat in good light, keep all four corners in view, and wait for the green outline. You can drag the four dots in the editor if the outline is off. Check the summary, then <b>Submit</b>.</>,
       ]} />
-      <p>You do not have to finish in one go. What you type is saved as you go, even half filled, so a wrong click or a closed page loses nothing. Come back from <b>New receipt</b> or from the note on <b>Receipts</b> and press <b>Continue</b>; it works from another device too. Photos and PDFs are not part of that and are added again. <b>Start over</b> throws the unfinished form away. You can also press <b>Save draft</b> on the last step. Changed your mind after sending it? Press <b>Withdraw</b> while it is still waiting; it goes back to Draft.</p>
-      <h3>Which batch</h3>
-      <p>Accounting pays receipts in <b>batches</b> (for example one per week or per branch); a batch code is the reimbursement code. Choose it on the first step of the form, or press <b>Choose batch</b> on the receipt. A draft joins it when you submit; a receipt already sent moves straight away. Only open batches whose cutoff has not passed are offered. If the batch closes or fills up before you submit, nothing is sent: you are asked to choose another batch, or none, and then submit again. Once the batch has closed, only Accounting can move a receipt that is in it.</p>
+      <p>You do not have to finish in one go. What you type is saved as you go, even half filled, so a wrong click or a closed page loses nothing. Come back from <b>New receipt</b> or from the note on <b>Receipts</b> and press <b>Continue</b>; it works from another device too. Photos and PDFs are not part of that and are added again. <b>Start over</b> throws the unfinished form away. You can also press <b>Save draft</b> on the last step. Need to change it after sending it? While it is still waiting to be checked, press <b>Edit</b>: it goes back to Draft and the form opens, so submit it again when you are done. <b>Withdraw</b> takes it back without opening the form.</p>
+      <h3 id="mybatch">Your batch</h3>
+      <p>The receipts you submit are collected in your own <b>batch</b>, under one code. You open it and you close it, and you have one open at a time. There is no fixed period: it runs from the day you open it until you close it. See it on the <b>Dashboard</b> or under <Link to="/batches">My batch</Link>.</p>
+      <ul>
+        <li><b>Open:</b> press <b>Open batch</b>, or just submit a receipt and answer <b>Open a new batch?</b>. Saving a draft opens nothing.</li>
+        <li><b>Close:</b> press <b>Close batch</b> when you are done. <b>You are not reimbursed until it is closed.</b> A batch cannot be closed while it is empty, or while you have a draft dated on or after the day it was opened: submit or delete that draft first.</li>
+        <li><b>The date rule:</b> a batch takes receipts dated on the day it was opened or later. An older receipt is not accepted, even for your first batch or for the days between two batches.</li>
+        <li><b>An older receipt you really need to claim:</b> open a batch, save the receipt, then press <b>Ask to accept it</b> and explain why. It stays a draft until an admin answers. If accepted, it is sent into your open batch and marked <b>Late</b>; if not, you see the reason. Changing its date or amount cancels the request or the acceptance.</li>
+        <li><b>Closing while a request is waiting:</b> you are warned first, and closing cancels the request.</li>
+        <li>A closed batch takes no new receipts. Only an admin can reopen it, and only if you have no other batch open.</li>
+      </ul>
       <h3>If it comes back</h3>
-      <p>A <b>Returned</b> receipt shows what to fix. Each problem has a <b>Fix</b> button that opens the form on the right step. Fix it and send it again. You get a notice and an email whenever something happens to your receipt.</p>
+      <p>A <b>Returned</b> receipt shows what to fix. Each problem has a <b>Fix</b> button that opens the form on the right step. Fix it and send it again. It stays in its batch, even a closed one, and goes back without a request unless you change its date to before the batch was opened. You get a notice and an email whenever something happens to your receipt.</p>
       <h3>Make it look the way you like</h3>
       <p>Open your <b>Profile</b>, then <b>Appearance</b>. Choose light, dark or match your device, a colour, the text size and the spacing. It is saved on your account, so it looks the same on every device you sign in on.</p>
       <h3>Good photos</h3>
@@ -123,6 +131,7 @@ export function HelpPage() {
     <Guide key="accounting" id="accounting" title="Accounting: paying" intro="You record each payment, with proof, so the books and the receipts agree.">
       <Steps items={[
         <>Open <Link to="/pay">Ready to pay</Link>. Approved receipts are grouped by person. One payment covers one person&apos;s receipts.</>,
+        <>A receipt is listed once its <b>batch is closed</b>. The page says how many approved receipts are still waiting for that. You are told when a batch is closed.</>,
         <>Tick the receipts you are paying (or <b>Select all</b> for that person), then press <b>Mark as paid</b>.</>,
         <>Choose the payment method and date, and attach the <b>proof of payment</b> (a photo or PDF). A shortfall on a receipt needs a reason.</>,
         <>The Med Ref gets an email. The receipts become <b>Paid</b> and cannot be edited.</>,
@@ -133,30 +142,22 @@ export function HelpPage() {
   );
 
   if (canViewBatches(can)) guides.push(
-    <Guide key="batches" id="batches" title="Batches: working on a group" intro="A batch puts receipts under one code, such as B-2026-000004, so everyone can find them and work on them together. Each receipt keeps its own status and its own rules.">
+    <Guide key="batches" id="batches" title="Batches: working on a group" intro="Each Med Ref opens and closes their own batch, under a code such as B-2026-000004. Each receipt in it keeps its own status and its own rules.">
       <Steps items={[
-        <>{can('batch.manage') ? <>Open <Link to="/batches">Batches</Link> and press <b>New batch</b>. The code is given automatically; a name (the branch or the week) is optional.</> : <>Accounting or an administrator makes the batch and tells you its code.</>}</>,
-        <>{can('batch.manage') ? <>Press <b>Add receipts</b> and tick them. Only submitted receipts that are not yet paid or disapproved, and in no other batch, can be added. One batch holds up to 300.</> : <>Open <Link to="/batches">Batches</Link> and type the code, or pick it from the list.</>}</>,
-        <>The batch page shows what is waiting for you. <b>Check</b>, <b>Approve</b> or <b>Pay</b> works on every receipt of the batch at your step at once.</>,
+        <>Open <Link to="/batches">Batches</Link> and type the code, or pick it from the list.</>,
+        <>Receipts can be checked and approved as they arrive, while the batch is still open. The batch page shows what is waiting for you: <b>Check</b> or <b>Approve</b> works on every receipt of the batch at your step at once.</>,
         <>Checking and approving still need the evidence of each receipt opened first (and the company details confirmed when asked). Any that are not ready are skipped and you see why; nothing is skipped silently.</>,
-        <>Paying a batch records one payment per person, all with the same date, method and proof. Each person gets their usual payment email.</>,
+        <><b>Paying starts only after the batch is closed.</b> Then what is approved can be paid, without waiting for receipts that are returned or on hold. Paying a batch records one payment per person, with the date, method and proof, and each gets the usual payment email.</>,
       ]} />
-      <p>People hear about a batch once, in a summary, instead of once per receipt. A returned or disapproved receipt does not hold up the rest.</p>
-      {can('batch.manage') && <p><b>Close</b> a batch when it is complete so nothing more is added; its receipts carry on as usual. A receipt can be taken out until it is paid. Only an empty batch can be deleted. <b>Export</b> on the batch page downloads its receipts, and Reports can be limited to one batch.</p>}
-      <h3 id="cutoffs">Cutoffs</h3>
-      <p>A batch can have a <b>cutoff</b>: a time at which it takes every matching receipt that is in no other batch, then closes. After that it is worked on like any batch.</p>
-      <ul>
-        {can('batch.schedule') && <li><b>Repeating:</b> under <Link to="/batches?tab=schedules">Batches → Cutoff schedules</Link>, set the days (weekly, or days of the month such as the 15th and the last day), the time, and which receipts it takes. Each schedule keeps one open batch; when it runs, the next one opens by itself.</li>}
-        {can('batch.manage') && <li><b>One batch:</b> tick “Fill and close it automatically” when making a batch, or press <b>Set a cutoff</b> on its page.</li>}
-        <li><b>Which receipts:</b> approved only, or anything in progress (submitted, checked or approved), with the date that counts (approved, submitted, or the receipt date) and, if wanted, only some places or people. Returned and on-hold receipts are never taken.</li>
-        <li><b>Latecomers</b> stay out and go to the next run. <b>Run cutoff now</b> runs it early; that uses up the slot, so a schedule’s next batch gets the following one. <b>Change this cutoff</b> moves one run, for a holiday say.</li>
-        <li>Closing a batch before its cutoff cancels the cutoff. When nothing matched, the batch is not closed empty: a schedule’s batch waits for its next slot.</li>
-        <li>Everyone who makes batches is told once when a cutoff runs, in the bell and by email.</li>
-      </ul>
-      {can('batch.manage') && (
+      <p>People hear about a batch step once, in a summary, instead of once per receipt. <b>Export</b> on the batch page downloads its receipts, and Reports can be limited to one batch. Batches made before Med Refs had their own are closed and can still be looked at.</p>
+      {can('batch.override') && (
         <>
-          <h3 id="late">Adding late</h3>
-          <p>A receipt that missed the cutoff can still join that run with <b>Add late</b> on the batch page. A reason is required, the batch stays closed, and the receipt is marked <b>Late</b> with the reason (on the batch, the receipt and in exports). It works while the batch still has something unpaid; once everything in it is paid or disapproved, the batch is final. A receipt sitting in another open batch whose cutoff has not run is moved over in the same step.</p>
+          <h3 id="older">Older receipts and reopening</h3>
+          <ul>
+            <li>A receipt dated before its batch was opened needs an admin. The requests are listed on the <b>Dashboard</b> and under <Link to="/batches">Batches</Link>. Open one, look at the proof and the explanation, then <b>Accept</b> it or <b>do not accept</b> it with a reason. You cannot answer your own request.</li>
+            <li>An accepted receipt is sent into the open batch, marked <b>Late</b> with the explanation, and goes to the Checker as usual.</li>
+            <li><b>Reopen</b> on a batch page opens a closed batch again, if its owner has no other batch open. If the owner&apos;s account is switched off or they are given another role, you can close their batch for them.</li>
+          </ul>
         </>
       )}
     </Guide>,

@@ -19,8 +19,12 @@ async function submitted(c, extra) {
   if (!r) throw new Error('could not create ' + JSON.stringify(extra));
   await upload(`${B}/receipts/${r.id}/evidence`, H(c, false), () => { const f = new FormData(); f.append('files', new Blob([Buffer.concat([PNG, Buffer.from(String(stamp) + extra.invoiceNo)])], { type: 'image/png' }), 'p.png'); return f; });
   const cur = (await call(c, 'GET', `/receipts/${r.id}`)).d.receipt;
-  const s = await call(c, 'POST', `/receipts/${r.id}/submit`, { version: cur.version });
-  if (s.s !== 200) throw new Error('submit failed ' + JSON.stringify(s.d));
+  // The day is long before any batch, so it goes in the way an older receipt does: asked for, then accepted by an admin.
+  await call(c, 'POST', '/batches', {}); // already open is fine
+  const asked = await call(c, 'POST', `/receipts/${cur.id}/late-request`, { reason: 'Old receipt for the tax figures' });
+  if (asked.s !== 201) throw new Error('request failed ' + JSON.stringify(asked.d));
+  const s = await call(U.admin, 'POST', `/receipts/${cur.id}/late-request/accept`, {});
+  if (s.s !== 200) throw new Error('accept failed ' + JSON.stringify(s.d));
   return s.d.receipt;
 }
 

@@ -11,7 +11,7 @@ export type Scope = 'receipts' | 'notifications' | 'reports' | 'access' | 'me' |
 
 /** Which database tables, when written, change which area of the screen. Anything not listed is not announced. */
 export const MODEL_SCOPE: Record<string, Scope> = {
-  Receipt: 'receipts', ReceiptEvidence: 'receipts', ReimbursementDocument: 'receipts', Comment: 'receipts', Batch: 'receipts', BatchSchedule: 'receipts',
+  Receipt: 'receipts', ReceiptEvidence: 'receipts', ReimbursementDocument: 'receipts', Comment: 'receipts', Batch: 'receipts', BatchSchedule: 'receipts', BatchRequest: 'receipts',
   Notification: 'notifications',
   LiquidationReport: 'reports',
   Category: 'categories',
@@ -156,7 +156,7 @@ export function announceWrite(model: string, operation: string, args: unknown) {
   const a = args as any;
   if (model === 'User') {
     const fields = Object.keys(a?.data ?? {});
-    if (operation === 'update' && fields.length && fields.every((f) => ROUTINE_USER_FIELDS.has(f))) return;
+    if ((operation === 'update' || operation === 'updateMany') && fields.length && fields.every((f) => ROUTINE_USER_FIELDS.has(f))) return;
     hub.emit('access');
     const id = a?.where?.id;
     // A switched-off account loses its live connection straight away.

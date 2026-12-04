@@ -40,7 +40,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const permissions = useMemo(() => new Set(data?.permissions ?? []), [data]);
 
   // The company's colour, for people who have not chosen their own.
-  const company = useQuery({ queryKey: ['app-settings'], enabled: !!data, staleTime: 60_000, queryFn: () => api<{ settings: { brandAccent?: string } }>('/app-settings') });
+  const company = useQuery({ queryKey: ['app-settings'], enabled: !!data && !data.user.mustChangePassword && !data.user.privacyRequired, staleTime: 60_000, queryFn: () => api<{ settings: { brandAccent?: string } }>('/app-settings') });
   const brand = company.data?.settings.brandAccent;
   useEffect(() => {
     const draw = () => applyAppearance(data?.user.theme, data?.user.appearance, brand as never);

@@ -63,7 +63,7 @@ async function readRows(file: Express.Multer.File): Promise<Record<string, strin
   if (isXlsx) {
     const wb = new ExcelJS.Workbook();
     assertSafeZip(file.buffer);
-    await wb.xlsx.load(file.buffer as never);
+    await wb.xlsx.load(file.buffer as never).catch(() => { throw badRequest('This Excel file could not be read. Export it again from Excel and try once more.', 'BAD_SPREADSHEET'); });
     const ws = wb.worksheets[0];
     if (!ws) throw badRequest('The workbook has no sheets.');
     table = [];
@@ -72,10 +72,15 @@ async function readRows(file: Express.Multer.File): Promise<Record<string, strin
       table.push(vals.map(cellText));
     });
   } else {
-    table = parse(file.buffer, { bom: true, skip_empty_lines: true, relax_column_count: true, trim: true }) as string[][];
+    try {
+      table = parse(file.buffer, { bom: true, skip_empty_lines: true, relax_column_count: true, trim: true }) as string[][];
+    } catch {
+      throw badRequest('This CSV file could not be read. Look for a quote mark (") that is out of place or not closed, then save it again.', 'BAD_CSV');
+    }
   }
   if (table.length < 2) throw badRequest('The file has no data rows.');
-  const head = table[0]!.map((h) => { const n = norm(h); return ALIAS[n] ?? n; });
+  // An Excel row with an empty cell between two filled ones has a gap in it, which `map` would carry over: every column is given a name.
+  const head = Array.from(table[0]!, (h) => { const n = norm(h ?? ''); return ALIAS[n] ?? n; });
   for (const need of ['payee', 'receipt_date', 'amount']) {
     if (!head.includes(need)) throw badRequest(`Missing the "${need}" column. Download the template to see the layout.`, 'BAD_TEMPLATE');
   }
@@ -99,7 +104,15 @@ importsRouter.post('/', upload.single('file'), async (req, res) => {
   const importerIsEncoder = auth.permissions.has('receipt.create');
 
   const encoders = await prisma.user.findMany({ where: { isActive: true, role: { permissions: { some: { permission: { code: 'receipt.create' } } } } }, select: { id: true, email: true } });
-  const chargeLocations = await prisma.chargeLocation.findMany({ where: { isActive: true }, select: { id: true, name: true } });
+  const chargeLocations = await prisma.chargeLocation.findMany({ where: { isActive: true }, select: { id: true, name: true, hospital: true, doctor: true } });
+  // The charge_location column takes the full "Location / Hospital / Doctor", or just a hospital or company name when only one place has it.
+  const chargeId = (text: string) => {
+    const wanted = text.trim().toLowerCase();
+    const full = chargeLocations.find((c) => c.name.toLowerCase() === wanted);
+    if (full) return full.id;
+    const plain = chargeLocations.filter((c) => !c.doctor && c.hospital.toLowerCase() === wanted);
+    return plain.length === 1 ? plain[0]!.id : undefined;
+  };
   const valid: { payee: string; receiptDate: string; amount: number; description: string | null; form: ReturnType<typeof cleanFormData> | null; encoderId: number }[] = [];
   const errors: { row: number; message: string }[] = [];
 
@@ -123,7 +136,7 @@ importsRouter.post('/', upload.single('file'), async (req, res) => {
         reasonForSpending: r.reason_for_spending, ...readClassification(r.classification, r.classification_other),
         invoiceNo: r.invoice_no, vendorAddress: r.vendor_address, vendorTin: r.vendor_tin, transactionType: (r.type ?? '').toLowerCase(),
         vatType: (r.vat_type ?? '').toLowerCase().replace(/[\s-]+/g, '_'), vatableAmount: num(r.vatable_amount), vatAmount: num(r.vat_amount), vatExemptAmount: num(r.vat_exempt_amount), discountAmount: num(r.discount),
-        chargeLocationId: chargeLocations.find((c) => c.name.toLowerCase() === (r.charge_location ?? '').trim().toLowerCase())?.id,
+        chargeLocationId: chargeId(r.charge_location ?? ''),
         withheld: yesNo(r.tax_withheld), whtRate: num(r.wht_rate), whtAmount: num(r.wht_amount),
       } : { birInvoice: false, vendorAddress: 'x', reasonForSpending: 'xxx', classification: 'fuel' }),
     };
@@ -155,13 +168,17 @@ importsRouter.post('/:id/confirm', async (req, res) => {
   if (job.status !== 'previewed') throw conflict('This import was already processed.', 'ALREADY_DONE');
   const rows = JSON.parse(job.rows) as { payee: string; receiptDate: string; amount: number; description: string | null; form: ReturnType<typeof cleanFormData> | null; encoderId: number }[];
   if (!rows.length) throw badRequest('There are no valid rows to import.');
-  const claimed = await prisma.importJob.updateMany({ where: { id: job.id, status: 'previewed' }, data: { status: 'confirmed', confirmedAt: new Date() } });
-  if (!claimed.count) throw conflict('This import was already processed.', 'ALREADY_DONE');
   const created = await prisma.$transaction(async (tx) => {
+    // Marked as done together with the receipts: if saving them fails, the mark is undone too and the import can be confirmed again.
+    // A second confirm at the same moment waits on this row, then finds it taken.
+    const claimed = await tx.importJob.updateMany({ where: { id: job.id, status: 'previewed' }, data: { status: 'confirmed', confirmedAt: new Date() } });
+    if (!claimed.count) throw conflict('This import was already processed.', 'ALREADY_DONE');
     const out: { id: number; refNo: string }[] = [];
     for (const r of rows) {
       const rec = await tx.receipt.create({
-        data: { refNo: await nextReceiptRef(tx), encoderId: r.encoderId, payee: r.payee, receiptDate: new Date(r.receiptDate + 'T00:00:00Z'), amount: r.amount, description: r.description, ...(r.form ?? {}) },
+        data: { refNo: await nextReceiptRef(tx), encoderId: r.encoderId, payee: r.payee, receiptDate: new Date(r.receiptDate + 'T00:00:00Z'), amount: r.amount, description: r.description, ...(r.form ?? {}),
+          // A receipt an admin enters for a Med Ref is accepted whatever its date.
+          dateRuleExempt: !req.auth!.permissions.has('receipt.create') },
       });
       out.push({ id: rec.id, refNo: rec.refNo });
     }

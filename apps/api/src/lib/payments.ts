@@ -3,6 +3,7 @@ import { paymentIssues, totalOf, type PaymentLine } from '@reimsys/shared';
 import { prisma } from '../db.js';
 import { audit } from './audit.js';
 import { getSettings } from './appSettings.js';
+import { waitsForClose } from './batches.js';
 import { badRequest, conflict, forbidden, notFound } from './errors.js';
 import { getPaymentMethods } from './paymentMethods.js';
 import { announcePaid } from './paymentNotices.js';
@@ -37,13 +38,14 @@ export async function recordPayments(
 
   const ids = body.lines.map((l) => l.receiptId);
   if (new Set(ids).size !== ids.length) throw badRequest('The same receipt is listed twice.', 'DUPLICATE_RECEIPT');
-  const receipts = await prisma.receipt.findMany({ where: { AND: [{ id: { in: ids } }, visibleWhere(auth)] } });
+  const receipts = await prisma.receipt.findMany({ where: { AND: [{ id: { in: ids } }, visibleWhere(auth)] }, include: { batch: { select: { code: true, closedAt: true } } } });
   if (receipts.length !== ids.length) throw notFound('One of the receipts was not found.');
   for (const r of receipts) {
     if (opts.batchId !== undefined && r.batchId !== opts.batchId) throw conflict(`${r.refNo} is no longer in this batch. Reload and try again.`, 'NOT_IN_BATCH');
     if (r.encoderId === auth.user.id) throw forbidden('You cannot pay a receipt you encoded.', 'OWN_RECEIPT');
     if (r.checkedById === auth.user.id || r.decidedById === auth.user.id) throw forbidden('You checked or approved this receipt, so someone else has to pay it.', 'SAME_PERSON');
     if (r.status !== 'approved') throw conflict(`${r.refNo} is ${r.status}, so it cannot be paid.`, 'INVALID_STATE');
+    if (waitsForClose(r.batch)) throw conflict(`${r.refNo} is in batch ${r.batch!.code}, which is still open. It can be paid once the Med Ref closes it.`, 'BATCH_OPEN');
     if (body.lines.find((l) => l.receiptId === r.id)!.version !== r.version) throw conflict(`${r.refNo} changed since you opened it. Reload and try again.`, 'RECORD_CHANGED');
   }
   if (opts.onePerson && new Set(receipts.map((r) => r.encoderId)).size !== 1) throw badRequest('One payment can only cover the receipts of one person.', 'MIXED_PAYEES');
@@ -65,6 +67,11 @@ export async function recordPayments(
     // Every receipt changes in the same transaction, and only if it is still approved at the version that was shown, so nobody pays twice.
     payments = await prisma.$transaction(async (tx) => {
       const out: { id: number; paymentNo: string; payeeId: number }[] = [];
+      // A batch reopened since the check above is not paid. Writing to its row also makes a reopening wait until this is saved.
+      for (const batchId of new Set(receipts.flatMap((r) => (r.batchId ? [r.batchId] : [])))) {
+        const closed = await tx.batch.updateMany({ where: { id: batchId, closedAt: { not: null } }, data: { updatedAt: now } });
+        if (!closed.count) throw conflict('One of these batches was reopened. Reload and try again.', 'BATCH_OPEN');
+      }
       for (const payeeId of payees) {
         const p = await tx.payment.create({
           data: { paymentNo: await nextPaymentNo(tx), payeeId, method, paidOn: new Date(body.paidOn + 'T00:00:00Z'), proofFile, proofMime: kind.mime, proofSize: file.size, proofSha256: sha, recordedById: auth.user.id },

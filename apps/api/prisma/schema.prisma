@@ -73,6 +73,9 @@ model User {
   comments               Comment[]       @relation("CommentAuthor")
   passwordTokens         PasswordToken[] @relation("PasswordTokens")
   batchesCreated         Batch[]         @relation("BatchCreator")
+  ownBatches             Batch[]         @relation("BatchOwner")
+  lateRequestsMade       BatchRequest[]  @relation("BatchRequester")
+  lateRequestsAnswered   BatchRequest[]  @relation("BatchRequestDecider")
   batchSchedules         BatchSchedule[] @relation("BatchScheduleCreator")
   createdAt              DateTime        @default(now())
   updatedAt              DateTime        @updatedAt
@@ -176,9 +179,14 @@ model FormDraft {
 }
 
 /// Where a receipt is charged ("Choose where to charge"). An administrator edits the list.
+/// One row is one choice: a hospital or company in a location, with or without a doctor.
 model ChargeLocation {
   id        Int       @id @default(autoincrement())
-  name      String    @unique @db.VarChar(120)
+  /// "Location / Hospital / Doctor", made from the three below. Receipts, exports and search show this.
+  name      String    @unique @db.VarChar(270)
+  location  String    @default("") @db.VarChar(60)
+  hospital  String    @default("") @db.VarChar(120)
+  doctor    String    @default("") @db.VarChar(80)
   isActive  Boolean   @default(true)
   sortOrder Int       @default(0)
   receipts  Receipt[]
@@ -246,8 +254,11 @@ model Receipt {
   /// The batch the Med Ref chose while it is still a draft (drafts are private, so it is not in the batch yet). It joins when submitted.
   wantBatchId         Int?
   wantBatch           Batch?                 @relation("WantBatch", fields: [wantBatchId], references: [id], onDelete: SetNull)
-  // Set when the receipt went into its batch after the batch closed or its cutoff ran (a late addition), with the reason. Cleared when it leaves the batch.
+  // Set when an admin accepted a receipt dated before its batch was opened (and on late additions made before 2026-12-04), with the reason.
   batchLateAt         DateTime?
+  /// Saved before Med Refs had their own batches, or imported by an admin: the date rule does not apply while the date stays as it is.
+  dateRuleExempt      Boolean                @default(false)
+  lateRequests        BatchRequest[]
   batchLateNote       String?                @db.VarChar(300)
   paymentId           Int?
   payment             Payment?               @relation(fields: [paymentId], references: [id])
@@ -302,7 +313,7 @@ model ReimbursementDocument {
   @@map("reimbursementdocument")
 }
 
-/// A code that groups receipts so they can be found and worked on together (checked, approved, paid). Made by Accounting or an admin.
+/// A code that groups one Med Ref's receipts, opened and closed by them. It is paid only once closed.
 /// It is a label, not a second workflow: every receipt keeps its own status and rules. A receipt is in at most one batch.
 model Batch {
   id              Int            @id @default(autoincrement())
@@ -310,19 +321,23 @@ model Batch {
   name            String?        @db.VarChar(80)
   createdById     Int
   createdBy       User           @relation("BatchCreator", fields: [createdById], references: [id])
-  /// Closed: nothing more can be added (except late, with a reason). The receipts already in it carry on as usual.
+  /// The Med Ref whose batch it is. Empty on batches made by Accounting before 2026-12-04, which are kept as history.
+  ownerId         Int?
+  owner           User?          @relation("BatchOwner", fields: [ownerId], references: [id])
+  /// = ownerId while open, empty once closed, so one person can never have two open batches.
+  openOwnerId     Int?           @unique
+  /// The day it was opened (system time zone). Receipts dated before it are not accepted without an admin.
+  openedOn        DateTime?      @db.Date
+  requests        BatchRequest[]
+  /// Closed: nothing new can be added. What is approved can then be paid; the rest carries on as usual.
   closedAt        DateTime?
-  /// When the batch fills itself with the receipts that match cutoffRule (JSON, see packages/shared/src/cutoffs.ts) and closes.
+  /// The cutoff, schedule and part columns below belong to batches made before 2026-12-04. Nothing writes them any more.
   cutoffAt        DateTime?
   cutoffRule      String?        @db.Text
-  /// Set when the cutoff ran (or, with no cutoffAt, was cancelled by closing the batch by hand first). A batch is due only while this is empty.
   cutoffDoneAt    DateTime?
-  /// A run in progress. One older than ten minutes is taken over, so a crash never leaves a cutoff stuck.
   cutoffClaimedAt DateTime?
-  /// The repeating schedule that made it, if any.
   scheduleId      Int?
   schedule        BatchSchedule? @relation(fields: [scheduleId], references: [id], onDelete: SetNull)
-  /// 2, 3 ... when a run had more receipts than one batch holds; partOfId is then the first batch of that run.
   part            Int            @default(1)
   partOfId        Int?
   partOf          Batch?         @relation("BatchParts", fields: [partOfId], references: [id], onDelete: SetNull)
@@ -339,19 +354,45 @@ model Batch {
   @@map("batch")
 }
 
-/// A repeating cutoff ("every Friday at 5:00 PM"): it keeps one open batch with the next cutoff, and opens the next batch when that one runs.
+/// A Med Ref asking an admin to accept a receipt dated before their batch was opened.
+model BatchRequest {
+  id               Int       @id @default(autoincrement())
+  receiptId        Int
+  receipt          Receipt   @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  batchId          Int
+  batch            Batch     @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  requesterId      Int
+  requester        User      @relation("BatchRequester", fields: [requesterId], references: [id])
+  reason           String    @db.VarChar(300)
+  /// What was asked about: a different date or amount needs a new request.
+  receiptDate      DateTime  @db.Date
+  amount           Decimal   @db.Decimal(12, 2)
+  /// pending, accepted, rejected or cancelled
+  status           String    @default("pending") @db.VarChar(12)
+  /// = receiptId while pending, so a receipt has at most one waiting request.
+  pendingReceiptId Int?      @unique
+  decidedById      Int?
+  decidedBy        User?     @relation("BatchRequestDecider", fields: [decidedById], references: [id])
+  decidedAt        DateTime?
+  decisionNote     String?   @db.VarChar(300)
+  createdAt        DateTime  @default(now())
+
+  @@index([receiptId])
+  @@index([status])
+  @@index([batchId])
+  @@map("batchrequest")
+}
+
+/// Cutoff schedules from before Med Refs had their own batches. Kept so nothing is lost; no longer used.
 model BatchSchedule {
   id          Int       @id @default(autoincrement())
   name        String    @db.VarChar(60)
   isOn        Boolean   @default(true)
-  /// weekly (days 0-6, 0 = Sunday) or monthly (days 1-31 and L for the last day), joined by commas.
   repeat      String    @db.VarChar(10)
   days        String    @db.VarChar(100)
   time        String    @db.VarChar(5)
   timeZone    String    @db.VarChar(60)
-  /// Which receipts it takes (JSON, see packages/shared/src/cutoffs.ts).
   rule        String    @db.Text
-  /// The last cutoff time that was run or skipped, so a change of time never re-runs or loses a slot.
   lastSlotAt  DateTime?
   lastRunAt   DateTime?
   lastBatchId Int?

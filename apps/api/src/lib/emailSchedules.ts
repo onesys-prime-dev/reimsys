@@ -1,6 +1,7 @@
 import { REMINDER_LABEL, peso, scheduleIsDue, stepsOf, type ReminderStage } from '@reimsys/shared';
 import { config } from '../config.js';
 import { prisma } from '../db.js';
+import { payableSince, waitsForClose } from './batches.js';
 import { queueEmail } from './email.js';
 import { renderEmail } from './emailTemplates.js';
 
@@ -18,14 +19,15 @@ interface Waiting { id: number; line: string; days: number; encoderId: number }
 async function waiting(steps: ReminderStage[], minDays: number, now: Date): Promise<Waiting[]> {
   const rows = await prisma.receipt.findMany({
     where: { status: { in: steps.map((s) => STATUS_FOR[s]) } },
-    select: { id: true, refNo: true, payee: true, amount: true, status: true, encoderId: true, submittedAt: true, checkedAt: true, decidedAt: true, updatedAt: true },
+    select: { id: true, refNo: true, payee: true, amount: true, status: true, encoderId: true, submittedAt: true, checkedAt: true, decidedAt: true, updatedAt: true, batch: { select: { closedAt: true } } },
     orderBy: { id: 'asc' },
     take: 5000,
   });
   const out: Waiting[] = [];
   for (const r of rows) {
     const stage = steps.find((s) => STATUS_FOR[s] === r.status)!;
-    const since = (stage === 'check' ? r.submittedAt : stage === 'decide' ? r.checkedAt : stage === 'pay' ? r.decidedAt : r.updatedAt) ?? r.updatedAt;
+    if (stage === 'pay' && waitsForClose(r.batch)) continue;
+    const since = stage === 'pay' ? payableSince(r.decidedAt ?? r.updatedAt, r.batch) : (stage === 'check' ? r.submittedAt : stage === 'decide' ? r.checkedAt : r.updatedAt) ?? r.updatedAt;
     const days = (now.getTime() - since.getTime()) / DAY;
     if (days < minDays) continue;
     const whole = Math.floor(days);

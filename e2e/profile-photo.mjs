@@ -19,7 +19,7 @@ const p = await (await browser.newContext({ viewport: { width: 1280, height: 860
 const avatars = path.resolve('apps/api/storage/avatars');
 const newestKB = () => { const f = fs.readdirSync(avatars).filter((n) => n.startsWith('2-')).map((n) => ({ n, t: fs.statSync(path.join(avatars, n)).mtimeMs, s: fs.statSync(path.join(avatars, n)).size })).sort((a, b) => b.t - a.t)[0]; return f ? Math.round(f.s / 1024) : -1; };
 await p.goto('/'); await p.fill('input[type=email]', 'mark.dc@example.com'); await p.fill('input[type=password]', 'Reimsys#2026'); await p.click('button[type=submit]'); await p.waitForSelector('.shell');
-await p.goto('/profile'); await p.waitForSelector('button:has-text("Change photo")');
+await p.goto('/profile'); await p.locator('button', { hasText: /^(Add|Change) photo$/ }).waitFor(); // "Add photo" until the person has one
 const avatarInfo = () => p.evaluate(async () => {
   const imgs = [...document.querySelectorAll('img.av')];
   const out = [];

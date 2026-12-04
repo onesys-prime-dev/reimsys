@@ -6,6 +6,8 @@ import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+// Today, as the tester sees it: a receipt dated before its batch was opened cannot be submitted.
+const TODAY = ((d) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 10))(new Date());
 // The reimbursement form's answers for a receipt with no BIR invoice: the shortest valid receipt.
 const F = { birInvoice: false, vendorAddress: 'Test Street, Test City', reasonForSpending: 'Test receipt', classification: 'fuel', chargeLocationId: 1 };
 
@@ -121,7 +123,7 @@ const cookies = await ana.context().cookies();
 const cookie = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
 const big = new FormData(); big.append('files', new Blob([Buffer.concat([photo, Buffer.alloc(11 * 1048576, 1)])], { type: 'image/jpeg' }), 'huge.jpg');
 const me = await (await fetch(WEB + '/api/receipts?pageSize=1', { headers: { cookie, 'x-requested-with': 'reimsys' } })).json();
-const draft = await (await fetch(WEB + '/api/receipts', { method: 'POST', headers: { cookie, 'x-requested-with': 'reimsys', origin: WEB, 'content-type': 'application/json' }, body: JSON.stringify({ payee: 'Too Big ' + stamp, receiptDate: '2026-10-11', amount: 5, ...F }) })).json();
+const draft = await (await fetch(WEB + '/api/receipts', { method: 'POST', headers: { cookie, 'x-requested-with': 'reimsys', origin: WEB, 'content-type': 'application/json' }, body: JSON.stringify({ payee: 'Too Big ' + stamp, receiptDate: TODAY, amount: 5, ...F }) })).json();
 const rBig = await fetch(`${WEB}/api/receipts/${draft.receipt.id}/evidence`, { method: 'POST', headers: { cookie, 'x-requested-with': 'reimsys', origin: WEB }, body: big });
 const jBig = await rBig.json().catch(() => null);
 ok('the server refuses it too, with a plain message instead of a crash', rBig.status >= 400 && rBig.status < 500 && !!jBig?.error?.message, `${rBig.status} ${JSON.stringify(jBig)}`);

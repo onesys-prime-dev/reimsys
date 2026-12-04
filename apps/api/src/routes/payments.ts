@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { Router } from 'express';
 import multer from 'multer';
 import rateLimit from 'express-rate-limit';
@@ -8,6 +9,7 @@ import { audit } from '../lib/audit.js';
 import { badRequest, forbidden, notFound } from '../lib/errors.js';
 import { getPaymentMethods, savePaymentMethods } from '../lib/paymentMethods.js';
 import { dateOnly, receiptBrief, receiptInclude, visibleWhere } from '../lib/receipts.js';
+import { payableBatch } from '../lib/batches.js';
 import { toCsv } from '../lib/reports.js';
 import { readFile } from '../lib/storage.js';
 import { recordPayments } from '../lib/payments.js';
@@ -42,10 +44,10 @@ paymentsRouter.put('/methods', requirePerm('settings.manage'), async (req, res) 
 
 paymentsRouter.get('/queue', requirePerm('payment.mark'), async (req, res) => {
   const auth = req.auth!;
-  const rows = await prisma.receipt.findMany({
-    where: { AND: [visibleWhere(auth), { status: 'approved', encoderId: { not: auth.user.id } }] },
-    include: receiptInclude, orderBy: [{ decidedAt: 'asc' }, { id: 'asc' }], take: 1000,
-  });
+  const mine: Prisma.ReceiptWhereInput = { AND: [visibleWhere(auth), { status: 'approved', encoderId: { not: auth.user.id } }] };
+  // Only what can be paid now: receipts in a batch that is still open wait for the Med Ref to close it.
+  const rows = await prisma.receipt.findMany({ where: { AND: [mine, payableBatch] }, include: receiptInclude, orderBy: [{ decidedAt: 'asc' }, { id: 'asc' }], take: 1000 });
+  const waitingForClose = await prisma.receipt.count({ where: { AND: [mine, { batch: { closedAt: null } }] } });
   const people = await prisma.user.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.encoderId))] } }, select: { id: true, name: true, branch: true } });
   const groups = people.map((payee) => {
     const mine = rows.filter((r) => r.encoderId === payee.id);
@@ -56,7 +58,7 @@ paymentsRouter.get('/queue', requirePerm('payment.mark'), async (req, res) => {
     const mine = rows.filter((r) => r.batchId === b.id);
     return { ...b, count: mine.length, people: new Set(mine.map((r) => r.encoderId)).size, total: totalOf(mine.map((r) => ({ amount: Number(r.amount) }))) };
   }).sort((a, b) => a.code.localeCompare(b.code));
-  res.json({ groups, batches, totals: { count: rows.length, total: totalOf(rows.map((r) => ({ amount: Number(r.amount) }))) } });
+  res.json({ waitingForClose, groups, batches, totals: { count: rows.length, total: totalOf(rows.map((r) => ({ amount: Number(r.amount) }))) } });
 });
 
 /* ---------- mark as paid ---------- */

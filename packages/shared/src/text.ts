@@ -13,6 +13,12 @@ const ALL_BLANK = new RegExp(`^${BLANK}*$`, 'u');
 /** The text without blank-looking characters at the start and end. A text made only of them becomes ''. */
 export const cleanText = (s: string): string => s.replace(ENDS, '');
 
+/** A day written 2026-11-20 that is on the calendar. JavaScript reads 2026-02-30 as March 2, so the day must also come back unchanged. */
+export const isRealDay = (s: string): boolean => {
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(`${s}T00:00:00Z`) : null;
+  return !!d && !Number.isNaN(d.getTime()) && d.toISOString().startsWith(s);
+};
+
 /** True when nothing a person could read is there. */
 export const isBlank = (s: string | null | undefined): boolean => ALL_BLANK.test(s ?? '');
 

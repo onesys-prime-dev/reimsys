@@ -1,6 +1,6 @@
 // An approver is not satisfied with the proof and asks the Med Ref for more. Browser check from both sides.
 // Usage: WEB=http://localhost:4000 node e2e/more-proof-ui.mjs <screenshot-dir>
-import { fillQuickForm, toLastStep } from './form-helpers.mjs';
+import { ensureBatch, fillQuickForm, toLastStep } from './form-helpers.mjs';
 import { chromium } from 'playwright';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -26,6 +26,7 @@ async function as(email, size = { width: 1280, height: 860 }) {
 try {
   /* Ana sends a receipt with a thin photo */
   const ana = await as('ana.reyes@example.com');
+  await ensureBatch(ana);
   await ana.goto('/receipts/new'); await ana.waitForSelector('form');
   await fillQuickForm(ana, { payee: tag, amount: '2480.75' });
   await ana.setInputFiles('input[type=file]', { name: 'receipt.png', mimeType: 'image/png', buffer: Buffer.concat([PNG, Buffer.from('p1' + stamp)]) });

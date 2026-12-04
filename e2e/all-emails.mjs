@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { call, loginAll, makeDraft, B, H, pay } from './payment-helpers.mjs';
+import { call, closeBatch, loginAll, makeDraft, B, H, pay } from './payment-helpers.mjs';
 import { protectSettings } from './protect-settings.mjs';
 
 protectSettings();
@@ -53,6 +53,10 @@ try {
   await look(U.liza, r); r = await step(U.liza, r, 'check');
   const checked = await arrives((m) => to(m).includes('paolo.v') && /ready for your decision/.test(m.subject) && m.html.includes(r.refNo));
   await look(U.paolo, r);
+  // Ana closes her batch: Accounting is told, and from here an approval is ready to pay.
+  const closed = await closeBatch(U, 'ana');
+  const batchMail = await arrives((m) => to(m).includes('accounting@') && m.subject.includes(closed.code));
+  r = await get(U.paolo, r);
   r = await step(U.paolo, r, 'reserve', { note: 'Waiting for the rate.' });
   const reserved = await arrives((m) => to(m).includes('ana.reyes') && /on hold/.test(m.subject) && m.html.includes(r.refNo));
   r = await step(U.paolo, r, 'release');
@@ -84,7 +88,7 @@ try {
   const reminder = await arrives((m) => to(m).includes('liza.santos') && /waiting for you/.test(m.subject));
   await call(U.admin, 'DELETE', `/email-schedules/${sched.d.schedule.id}`);
 
-  const all = { submitted, checked, ready_to_pay: readyToPay, test, invite, reset, returned, reserved, released, approved, reversed, paid, payment_reversed: payRev, disapproved, digest, reminder };
+  const all = { submitted, checked, ready_to_pay: readyToPay, test, invite, reset, returned, reserved, released, approved, reversed, batch_update: batchMail, paid, payment_reversed: payRev, disapproved, digest, reminder };
   console.log('\nEach one arrived, to the right person, and reads properly');
   for (const [key, m] of Object.entries(all)) {
     ok(`${key}: arrived`, !!m);
@@ -100,8 +104,8 @@ try {
   ok('paying worked, so the paid email was real', paidRes.s === 200 || paidRes.s === 201, JSON.stringify(paidRes.d).slice(0, 160));
   ok('the reset email has a working reset link', !!reset && /\/reset\?token=|\/reset\//.test(reset.html) && forgot.status < 300, reset?.html.match(/href="([^"]+)"/)?.[1]);
   ok('the invitation has its link', !!invite && /href="http:\/\/localhost:5173\/[^"]+"/.test(invite.html));
-  const names = ['submitted', 'checked', 'ready_to_pay', 'returned', 'approved', 'disapproved', 'reserved', 'released', 'reversed', 'paid', 'payment_reversed', 'digest', 'reminder', 'reset', 'invite', 'test'];
-  ok('all sixteen emails of the system were sent and received', names.every((n) => !!all[n]));
+  const names = ['submitted', 'checked', 'ready_to_pay', 'returned', 'approved', 'disapproved', 'reserved', 'released', 'reversed', 'paid', 'payment_reversed', 'batch_update', 'digest', 'reminder', 'reset', 'invite', 'test'];
+  ok('all seventeen emails of the system were sent and received', names.every((n) => !!all[n]));
   const log = (await call(U.admin, 'GET', '/email-log?pageSize=100')).d;
   ok('and the email log says sent for them', (log.items ?? []).filter((e) => /example\.com/.test(e.to) && e.status === 'sent').length >= 12, JSON.stringify(log.counts ?? log.total));
 } finally {

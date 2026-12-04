@@ -9,7 +9,9 @@ import { audit } from '../lib/audit.js';
 import { getSettings } from '../lib/appSettings.js';
 import { badRequest, forbidden, notFound } from '../lib/errors.js';
 import { hashPassword, verifyPassword } from '../lib/password.js';
+import { cancelPasswordLinks } from '../lib/passwordLinks.js';
 import { meResponse } from '../lib/serialize.js';
+import { sniff } from '../lib/storage.js';
 import { requireAuth } from '../middleware/auth.js';
 
 export const meRouter = Router();
@@ -49,6 +51,7 @@ meRouter.post('/password', async (req, res) => {
   if (currentPassword === newPassword) throw badRequest('Choose a different password.', 'SAME_PASSWORD');
   await prisma.user.update({ where: { id: u.id }, data: { passwordHash: await hashPassword(newPassword), mustChangePassword: false } });
   await prisma.session.updateMany({ where: { userId: u.id, revokedAt: null, NOT: { id: req.auth!.session.id } }, data: { revokedAt: new Date() } });
+  await cancelPasswordLinks(u.id);
   await audit(req, { action: 'auth.password_changed', entityType: 'user', entityId: u.id, summary: 'changed own password' });
   res.json(meResponse(await reload(u.id), req.auth!.permissions, req.auth!.session));
 });
@@ -93,10 +96,12 @@ const avatarDir = () => path.join(config.storageDir, 'avatars');
 
 meRouter.post('/photo', upload.single('photo'), async (req, res) => {
   const file = req.file;
-  if (!file || !EXT[file.mimetype]) throw badRequest('Upload a JPG, PNG or WEBP image up to 2 MB.', 'BAD_IMAGE');
+  // What the file is, read from its first bytes. The type the browser claims is never trusted.
+  const ext = file && EXT[sniff(file.buffer)?.mime ?? ''];
+  if (!file || !ext) throw badRequest('Upload a JPG, PNG or WEBP image up to 2 MB.', 'BAD_IMAGE');
   const u = req.auth!.user;
   await fs.mkdir(avatarDir(), { recursive: true });
-  const name = `${u.id}-${Date.now()}.${EXT[file.mimetype]}`;
+  const name = `${u.id}-${Date.now()}.${ext}`;
   await fs.writeFile(path.join(avatarDir(), name), file.buffer);
   if (u.photoFile) await fs.rm(path.join(avatarDir(), u.photoFile), { force: true });
   await prisma.user.update({ where: { id: u.id }, data: { photoFile: name } });

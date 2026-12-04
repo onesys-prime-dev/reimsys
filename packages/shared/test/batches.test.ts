@@ -1,56 +1,56 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BATCH_MAX, BULK_MAX, DEFAULT_GRANTS, PERMISSIONS, RECEIPT_STATUSES, batchActionSchema, batchAddSchema, batchCreateSchema, batchDoneText, batchLabel, batchListQuerySchema,
-  batchPaySchema, batchUpdateSchema, batchWaitingText, canAddToBatch, canRemoveFromBatch, canViewBatches, listQuerySchema, paymentRequestSchema, reportRequestSchema,
+  BATCH_MAX, BULK_MAX, DEFAULT_GRANTS, PERMISSIONS, batchActionSchema, batchCloseSchema, batchDoneText, batchLabel, batchListQuerySchema,
+  batchPaySchema, batchWaitingText, canViewBatches, dateFits, dayIn, lateRejectSchema, lateRequestSchema, listQuerySchema, paymentRequestSchema, reportRequestSchema,
 } from '../src/index';
 
 const line = (receiptId: number) => ({ receiptId, version: 0, amount: 10, shortReason: null });
 
-describe('which receipts can be in a batch', () => {
-  it('takes submitted receipts up to approved, never drafts or finished ones', () => {
-    const can = RECEIPT_STATUSES.filter(canAddToBatch);
-    expect(can).toEqual(['submitted', 'returned', 'checked', 'approved', 'reserved']);
-    expect(canAddToBatch('draft')).toBe(false);
-    expect(canAddToBatch('paid')).toBe(false);
-    expect(canAddToBatch('disapproved')).toBe(false);
+describe('the receipt date rule', () => {
+  it('takes receipts dated on or after the day the batch was opened, and nothing older', () => {
+    expect(dateFits('2026-12-01', '2026-12-01')).toBe(true);
+    expect(dateFits('2026-12-02', '2026-12-01')).toBe(true);
+    expect(dateFits('2026-11-30', '2026-12-01')).toBe(false);
+    expect(dateFits('2025-12-31', '2026-01-01')).toBe(false);
   });
-  it('keeps a paid receipt in its batch; anything else can be taken out', () => {
-    expect(canRemoveFromBatch('paid')).toBe(false);
-    for (const s of RECEIPT_STATUSES.filter((x) => x !== 'paid')) expect(canRemoveFromBatch(s)).toBe(true);
+  it('reads the day in the system time zone, not in UTC', () => {
+    // 7:30 in the morning in Manila is still the day before in UTC.
+    const at = new Date('2026-11-30T23:30:00Z');
+    expect(dayIn(at, 'Asia/Manila')).toBe('2026-12-01');
+    expect(dayIn(at, 'UTC')).toBe('2026-11-30');
   });
 });
 
 describe('who works with batches', () => {
-  it('Accounting and both admin roles make batches by default', () => {
-    expect(PERMISSIONS.some((p) => p.code === 'batch.manage')).toBe(true);
-    expect(DEFAULT_GRANTS['batch.manage']).toEqual(['accounting', 'manager', 'admin']);
+  it('only the two admin roles accept older receipts by default', () => {
+    expect(DEFAULT_GRANTS['batch.override']).toEqual(['manager', 'admin']);
+    for (const gone of ['batch.manage', 'batch.schedule']) expect(PERMISSIONS.some((p) => p.code === gone)).toBe(false);
   });
-  it('the batch pages are for those who make batches or act on receipts, not Med Refs', () => {
+  it('every batch is for those who answer requests or act on receipts; a Med Ref sees only their own', () => {
     expect(canViewBatches(new Set(['receipt.create', 'report.generate']))).toBe(false);
-    for (const p of ['batch.manage', 'review.check', 'review.decide', 'payment.mark']) expect(canViewBatches(new Set([p]))).toBe(true);
+    for (const p of ['batch.override', 'review.check', 'review.decide', 'payment.mark']) expect(canViewBatches(new Set([p]))).toBe(true);
     expect(canViewBatches((c: string) => c === 'review.check')).toBe(true);
   });
 });
 
-describe('batch requests', () => {
-  it('a name is optional, and an empty one means none', () => {
-    expect(batchCreateSchema.parse({}).name).toBeNull();
-    expect(batchCreateSchema.parse({ name: '  ' }).name).toBeNull();
-    expect(batchCreateSchema.parse({ name: ' Pasig week 3 ' }).name).toBe('Pasig week 3');
-    expect(batchCreateSchema.safeParse({ name: 'x'.repeat(81) }).success).toBe(false);
+describe('asking for an older receipt', () => {
+  it('needs an explanation a person can read, up to 300 characters', () => {
+    expect(lateRequestSchema.safeParse({ reason: 'The store gave the invoice late.' }).success).toBe(true);
+    for (const reason of ['', 'ok', '     ', '​​​​​']) expect(lateRequestSchema.safeParse({ reason }).success).toBe(false);
+    expect(lateRequestSchema.safeParse({ reason: 'x'.repeat(301) }).success).toBe(false);
+    expect(lateRequestSchema.safeParse({}).success).toBe(false);
   });
-  it('a change needs something to change; clearing the name is allowed', () => {
-    expect(batchUpdateSchema.safeParse({}).success).toBe(false);
-    expect(batchUpdateSchema.parse({ name: '' }).name).toBeNull();
-    expect(batchUpdateSchema.parse({ closed: true })).toEqual({ closed: true });
+  it('turning it down needs a reason too', () => {
+    expect(lateRejectSchema.safeParse({ note: 'Too old to claim.' }).success).toBe(true);
+    expect(lateRejectSchema.safeParse({ note: '' }).success).toBe(false);
   });
-  it(`adds 1 to ${BATCH_MAX} receipts at a time, by id`, () => {
-    expect(batchAddSchema.safeParse({ receiptIds: [] }).success).toBe(false);
-    expect(batchAddSchema.safeParse({ receiptIds: Array.from({ length: BATCH_MAX }, (_, i) => i + 1) }).success).toBe(true);
-    expect(batchAddSchema.safeParse({ receiptIds: Array.from({ length: BATCH_MAX + 1 }, (_, i) => i + 1) }).success).toBe(false);
-    expect(batchAddSchema.safeParse({ receiptIds: [0] }).success).toBe(false);
-    expect(batchAddSchema.safeParse({ receiptIds: [2_147_483_648] }).success).toBe(false);
+  it('closing does not cancel waiting requests unless it is confirmed', () => {
+    expect(batchCloseSchema.parse({}).cancelRequests).toBe(false);
+    expect(batchCloseSchema.parse({ cancelRequests: true }).cancelRequests).toBe(true);
   });
+});
+
+describe('working on a batch', () => {
   it('only checking and approving run on a whole batch (paying has its own form)', () => {
     expect(batchActionSchema.safeParse({ action: 'check' }).success).toBe(true);
     expect(batchActionSchema.safeParse({ action: 'approve', note: 'ok' }).success).toBe(true);
@@ -88,5 +88,6 @@ describe('batch wording', () => {
   it('says what is waiting, leaving out steps with nothing', () => {
     expect(batchWaitingText({ check: 3, pay: 0, approve: 2 })).toBe('3 to check · 2 to decide');
     expect(batchWaitingText({ pay: 0 })).toBe('');
+    expect(BATCH_MAX).toBe(300);
   });
 });

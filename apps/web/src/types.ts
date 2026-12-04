@@ -1,4 +1,4 @@
-import type { BatchStep, CutoffRule, CutoffState, ReceiptAction, ReceiptStatus, ReturnIssueCode, TaxImpact } from '@reimsys/shared';
+import type { BatchStep, ReceiptAction, ReceiptStatus, ReturnIssueCode, TaxImpact } from '@reimsys/shared';
 
 export interface ReceiptBrief {
   id: number;
@@ -18,13 +18,13 @@ export interface ReceiptBrief {
   checkedAt: string | null;
   updatedAt: string;
   docNo: string | null;
-  /** closedAt, cutoffAt and cutoffDoneAt say whether a late addition could move it out of that batch. */
-  batch: { id: number; code: string; name: string | null; closedAt?: string | null; cutoffAt?: string | null; cutoffDoneAt?: string | null } | null;
-  /** Added to its batch after the batch closed or its cutoff ran, and why. */
+  /** openedOn: the first receipt date its Med Ref's batch takes; empty on batches made before Med Refs had their own. */
+  batch: { id: number; code: string; name: string | null; closedAt: string | null; openedOn: string | null } | null;
+  /** Set when an admin accepted a receipt dated before the batch was opened, with the reason the Med Ref gave. */
   batchLateAt: string | null;
   batchLateNote: string | null;
-  /** A draft's chosen batch: it joins when submitted. */
-  wantBatch: { id: number; code: string; name: string | null } | null;
+  /** The batch a withdrawn draft goes back to when it is sent again. */
+  wantBatch: { id: number; code: string; name: string | null; closedAt: string | null } | null;
 }
 
 export interface EvidenceFile { id: number; fileName: string; mime: string; size: number; createdAt: string }
@@ -60,6 +60,23 @@ export interface ReceiptDetail extends ReceiptBrief {
   evidence: EvidenceFile[];
   document: { id: number; docNo: string; status: string } | null;
   payment: PaymentInfo | null;
+  /** Where it would go if submitted now; only for the person who submits it, while it is a draft or returned. */
+  place: { batchId: number | null; code: string | null; openedOn: string | null; blocked: boolean; stays: boolean; returning: boolean; exempt: boolean } | null;
+  /** A request to accept an older receipt, still waiting or answered with no. */
+  lateRequest: { id: number; status: 'pending' | 'rejected'; reason: string; batchCode: string; requester: string; decidedBy: string | null; decisionNote: string | null; createdAt: string } | null;
+  canAnswerRequest: boolean;
+  /** Approved or not, Accounting cannot pay it while its batch is open. */
+  waitsForClose: boolean;
+}
+
+export interface MyBatch {
+  today: string;
+  open: { id: number; code: string; openedOn: string | null; count: number; total: number; draftsWaiting: number; requestsWaiting: number } | null;
+}
+export interface BatchRequestItem {
+  id: number; reason: string; createdAt: string; requester: { id: number; name: string }; own: boolean;
+  batch: { id: number; code: string; openedOn: string | null };
+  receipt: ReceiptBrief;
 }
 
 export interface Category { id: number; name: string; isActive: boolean; receiptCount?: number }
@@ -79,37 +96,27 @@ export interface PaymentQueue {
   groups: { payee: { id: number; name: string; branch: string | null }; count: number; total: number; receipts: ReceiptBrief[] }[];
   batches: { id: number; code: string; name: string | null; count: number; people: number; total: number }[];
   totals: { count: number; total: number };
+  /** Approved receipts held back because their batch is still open. */
+  waitingForClose: number;
 }
 
 export type { BatchStep };
 interface BatchHead {
   id: number; code: string; name: string | null; closed: boolean; closedAt: string | null; createdAt: string; createdBy: { id: number; name: string }; count: number; total: number; counts: Record<string, number>;
-  cutoffAt: string | null; cutoffState: CutoffState; timeZone: string; schedule: { id: number; name: string; isOn: boolean } | null; part: number;
-}
-export interface BatchCutoff {
-  at: string | null; state: CutoffState; timeZone: string; running: boolean; doneAt: string | null; rule: CutoffRule | null; ruleText: string | null;
-  canChange: boolean; canRemove: boolean; canRun: boolean;
+  /** The Med Ref whose batch it is; empty on batches made before Med Refs had their own. */
+  owner: { id: number; name: string } | null;
+  openedOn: string | null;
 }
 export interface BatchSummary extends BatchHead { waiting: Partial<Record<BatchStep, number>> }
 export interface BatchDetail extends BatchHead {
   /** Receipts in the batch at a step this person cannot see. */
   hidden: number;
-  canManage: boolean;
+  canClose: boolean;
+  canReopen: boolean;
+  draftsWaiting: number;
+  requestsWaiting: number;
   steps: BatchStep[];
   ready: Partial<Record<BatchStep, number>>;
-  receipts: (ReceiptBrief & { readyFor: BatchStep | null; canRemove: boolean })[];
+  receipts: (ReceiptBrief & { readyFor: BatchStep | null })[];
   payable: { id: number; refNo: string; vendor: string; amount: number; version: number; person: string; personId: number }[];
-  cutoff: BatchCutoff | null;
-  canSetCutoff: boolean;
-  canUseInProgress: boolean;
-  /** What the cutoff would take if it ran now; hidden = how many of those are at steps this person does not see. */
-  wouldAdd: { count: number; total: number; hidden: number } | null;
-  /** Closed or cut off: what is added now is late. */
-  late: boolean;
-  lateCount: number;
-  canAddLate: boolean;
-  /** Drafts whose Med Ref chose this batch; they join when submitted. */
-  waitingDrafts: number;
-  parts: { id: number; code: string }[];
-  partOf: { id: number; code: string } | null;
 }

@@ -28,8 +28,7 @@ export const PERMISSIONS: PermissionDef[] = [
   { code: 'review.check', label: 'Check or return', group: 'Review' },
   { code: 'review.decide', label: 'Approve, disapprove, reserve, release', group: 'Review' },
   { code: 'payment.mark', label: 'Mark approved receipts as paid', group: 'Payments' },
-  { code: 'batch.manage', label: 'Make batches and choose the receipts in them', group: 'Payments' },
-  { code: 'batch.schedule', label: 'Set up repeating batch cutoffs', group: 'Payments' },
+  { code: 'batch.override', label: 'Accept older receipts into a Med Ref’s batch, and reopen batches', group: 'Review' },
   { code: 'report.generate', label: 'Generate liquidation reports', group: 'Reports' },
   { code: 'user.manage', label: 'Manage users', group: 'Administration' },
   { code: 'role.manage', label: 'Manage roles and permissions', group: 'Administration' },
@@ -51,8 +50,7 @@ export const DEFAULT_GRANTS: Record<string, RoleCode[]> = {
   'review.check': ['checker'],
   'review.decide': ['approver'],
   'payment.mark': ['accounting'],
-  'batch.manage': ['accounting', 'manager', 'admin'],
-  'batch.schedule': ['manager', 'admin'],
+  'batch.override': ['manager', 'admin'],
   'report.generate': ALL,
   'user.manage': ['manager', 'admin'],
   'role.manage': ['admin'],
@@ -176,7 +174,6 @@ export interface SessionInfo {
 export * from './receipts';
 export * from './payments';
 export * from './batches';
-export * from './cutoffs';
 export * from './search';
 export * from './returnIssues';
 export * from './privacy';
