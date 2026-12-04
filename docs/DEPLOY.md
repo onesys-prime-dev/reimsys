@@ -28,6 +28,8 @@ Run migrations and seed with the migrate user, then create the app user with `do
 
 The deploy migrates the database and runs the seed, but a new table starts with no rights for the system's limited login (`reimsys_app`). The deploy log then shows a warning naming the tables. A MySQL administrator runs, once, on the database server: `node scripts/grant-app-user.mjs --yes --admin root` (it grants every table in one go; `--check` shows what is missing). No restart is needed.
 
+A staging deploy also adds made-up "Where to charge" places for testing, once (their locations start with "Sample"). Production never gets them. To add them by hand on a test copy: `pnpm --filter @reimsys/api sample:places`.
+
 ## 3. Build and configure
 
 ```bash
