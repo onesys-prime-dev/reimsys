@@ -142,7 +142,7 @@ importsRouter.post('/', upload.single('file'), async (req, res) => {
     };
     const parsed = makeReceiptSchema(getSettings(), false).safeParse(candidate);
     if (!parsed.success) {
-      const label: Record<string, string> = { receiptDate: 'invoice_date', payee: 'vendor', amount: 'gross_amount', birInvoice: 'bir_invoice', transactionType: 'type', reasonForSpending: 'reason_for_spending', classification: 'classification', classificationOther: 'classification', invoiceUnderCompany: 'invoice_under_company', seenCompany: 'company_check', seenTin: 'company_check', seenAddress: 'company_check' };
+      const label: Record<string, string> = { receiptDate: 'invoice_date', payee: 'vendor', amount: 'gross_amount', birInvoice: 'bir_invoice', transactionType: 'type', withheld: 'tax_withheld', whtRate: 'wht_rate', whtAmount: 'wht_amount', reasonForSpending: 'reason_for_spending', classification: 'classification', classificationOther: 'classification', invoiceUnderCompany: 'invoice_under_company', seenCompany: 'company_check', seenTin: 'company_check', seenAddress: 'company_check' };
       return void errors.push({ row: rowNo, message: parsed.error.issues.map((x) => `${label[String(x.path[0])] ?? x.path[0]}: ${x.message}`).join(' ') });
     }
     valid.push({ payee: parsed.data.payee, receiptDate: parsed.data.receiptDate, amount: parsed.data.amount, description: parsed.data.description ?? null, form: full ? cleanFormData(parsed.data, getSettings()) : null, encoderId });

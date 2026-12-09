@@ -1,7 +1,10 @@
 // Five realistic receipts that go through the whole process, one person at a time: the Med Ref encodes (with a half-filled draft first), the Checker checks
 // or returns, the Approver approves or disapproves, Accounting pays. Afterwards the numbers everyone sees are compared with what the inputs should give.
 // Needs the API (4000) and the seeded users. Usage: node e2e/five-inputs.mjs
+import { spawnSync } from 'node:child_process';
 import { call, loginAll, today, PNG, B, H } from './payment-helpers.mjs';
+// B is the one that answered No and counts as a loss. Only a receipt saved before the rule can be a No that is not a product, so its saved type is changed.
+const sql = (q) => { const r = spawnSync(process.env.MYSQL ?? 'C:/xampp/mysql/bin/mysql.exe', ['-uroot', 'reimsys', '-N', '-B', '-e', q], { encoding: 'utf8' }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
 
 const U = await loginAll();
 let failed = 0;
@@ -23,9 +26,9 @@ const get = async (c, id) => (await call(c, 'GET', '/receipts/' + id)).d.receipt
 const bir = (o) => ({ receiptDate: today(), birInvoice: true, invoiceUnderCompany: false, vendorAddress: 'Makati City', vendorTin: TIN, transactionType: 'product', vatType: 'vatable', vatExemptAmount: 0, discountAmount: 0, reasonForSpending: 'Clinic supplies', classification: 'other', classificationOther: 'Clinic supplies', chargeLocationId: 1, ...o });
 
 const INPUTS = [
-  { key: 'A', name: 'Mercury Drug Makati', body: bir({ payee: 'Mercury Drug Makati ' + stamp, invoiceNo: 'MD-' + stamp, amount: 1120, vatableAmount: 1000, vatAmount: 120, withheld: true, whtRate: 2, whtAmount: 20, invoiceUnderCompany: true, seenCompany: true, seenTin: true, seenAddress: true }) },
+  { key: 'A', name: 'Mercury Drug Makati', body: bir({ payee: 'Mercury Drug Makati ' + stamp, invoiceNo: 'MD-' + stamp, amount: 1120, vatableAmount: 1000, vatAmount: 120, transactionType: 'service', withheld: true, whtRate: 2, whtAmount: 20, invoiceUnderCompany: true, seenCompany: true, seenTin: true, seenAddress: true }) },
   { key: 'B', name: 'Shell Mandaue', body: bir({ payee: 'Shell Mandaue ' + stamp, invoiceNo: 'SH-' + stamp, amount: 2240, vatableAmount: 2000, vatAmount: 240, withheld: false, classification: 'fuel', classificationOther: undefined, reasonForSpending: 'Fuel for the delivery van' }) },
-  { key: 'C', name: 'Jollibee Ayala', body: bir({ payee: 'Jollibee Ayala ' + stamp, invoiceNo: 'JB-' + stamp, amount: 1620, vatableAmount: 1000, vatAmount: 120, vatExemptAmount: 500, discountAmount: 50, withheld: true, whtRate: 1, whtAmount: 15, classification: 'representation_meal', classificationOther: undefined, reasonForSpending: 'Meal with the clinic partners' }) },
+  { key: 'C', name: 'Jollibee Ayala', body: bir({ payee: 'Jollibee Ayala ' + stamp, invoiceNo: 'JB-' + stamp, amount: 1620, vatableAmount: 1000, vatAmount: 120, vatExemptAmount: 500, discountAmount: 50, transactionType: 'service', withheld: true, whtRate: 1, whtAmount: 15, classification: 'representation_meal', classificationOther: undefined, reasonForSpending: 'Meal with the clinic partners' }) },
   { key: 'D', name: 'Corner Store (no BIR invoice)', body: { receiptDate: today(), birInvoice: false, payee: 'Corner Store ' + stamp, amount: 350, vendorAddress: 'Mandaue City, Cebu', reasonForSpending: 'Water refills', classification: 'meal_personal', chargeLocationId: 2 } },
   { key: 'E', name: 'Lazada Express', body: bir({ payee: 'Lazada Express ' + stamp, invoiceNo: 'LZ-' + stamp, amount: 560, vatableAmount: 500, vatAmount: 60, withheld: false, classification: 'printing', classificationOther: undefined, reasonForSpending: 'Office printer ink' }) },
 ];
@@ -47,6 +50,7 @@ for (const i of INPUTS) {
   const withFile = await upload(U[owner], r.d.receipt, i.key);
   const sub = await call(U[owner], 'POST', `/receipts/${withFile.id}/submit`, { version: withFile.version });
   check(`${i.key}. submitted`, sub.s === 200 && sub.d.receipt.status === 'submitted', JSON.stringify(sub.d?.error ?? ''));
+  if (i.key === 'B') sql(`UPDATE receipt SET transactionType = 'service' WHERE id = ${sub.d.receipt.id}`);
   made[i.key] = { owner, r: sub.d.receipt };
 }
 check('a receipt with the totals not adding up is refused at submit', (await (async () => {
@@ -113,7 +117,7 @@ const methodNames = methods.map((m) => (typeof m === 'string' ? m : m.name));
 const queue = (await call(U.rica, 'GET', '/payments/queue')).d;
 const queued = (queue.groups ?? []).flatMap((g) => g.receipts.map((r) => r.id));
 check('all four approved receipts are in the queue, and the disapproved one is not', ['A', 'B', 'C', 'D'].every((k) => queued.includes(made[k].r.id)) && !queued.includes(made.E.r.id));
-const payAna = await (await import('./payment-helpers.mjs')).pay(U.rica, [made.A.r, made.C.r], { amounts: { [made.C.r.id]: 1500 }, reasons: { [made.C.r.id]: 'A 50 discount and a 70 service charge were not reimbursed' }, method: methodNames[0] });
+const payAna = await (await import('./payment-helpers.mjs')).pay(U.rica, [made.A.r, made.C.r], { amounts: { [made.C.r.id]: 1500 }, reasons: { [made.C.r.id]: 'A 55.00 service charge was not reimbursed' }, method: methodNames[0] });
 check("Ana's two receipts are paid in one payment, C for less with a reason", payAna.s === 200 || payAna.s === 201, JSON.stringify(payAna.d?.error ?? ''));
 const payMark = await (await import('./payment-helpers.mjs')).pay(U.rica, [made.B.r, made.D.r], { method: methodNames[1] ?? methodNames[0] });
 check("Mark's two receipts are paid in another payment", payMark.s === 200 || payMark.s === 201, JSON.stringify(payMark.d?.error ?? ''));
@@ -121,7 +125,8 @@ check('one payment cannot mix two people', (await (await import('./payment-helpe
 const fin = {};
 for (const k of ['A', 'B', 'C', 'D', 'E']) fin[k] = await get(U[made[k].owner], made[k].r.id);
 check('A, B, C and D are Paid', ['A', 'B', 'C', 'D'].every((k) => fin[k].status === 'paid'));
-check('C was paid 1,500 of 1,620, with the reason on the payment', Number(fin.C.payment.amount) === 1500 && /discount/.test(fin.C.payment.shortReason ?? ''));
+check('C was paid 1,500 of the 1,555 due (1,620 less 50 discount and 15 tax), with the reason on the payment', fin.C.toPay === 1555 && Number(fin.C.payment.amount) === 1500 && /service charge/.test(fin.C.payment.shortReason ?? ''));
+check('A was paid its net amount, 1,100 (1,120 less 20 tax)', fin.A.toPay === 1100 && Number(fin.A.payment.amount) === 1100);
 check("A and C share one payment number, B and D another", fin.A.payment.paymentNo === fin.C.payment.paymentNo && fin.B.payment.paymentNo === fin.D.payment.paymentNo && fin.A.payment.paymentNo !== fin.B.payment.paymentNo);
 check('Ana can see the proof of her payment, Mark cannot', (await fetch(`${B}/payments/${fin.A.payment.id}/proof`, { headers: H(U.ana, false) })).status === 200 && (await fetch(`${B}/payments/${fin.A.payment.id}/proof`, { headers: H(U.mark, false) })).status >= 403);
 check('E stays Disapproved and unpaid', fin.E.status === 'disapproved' && fin.E.payment === null);
@@ -133,12 +138,12 @@ const adm = (await call(U.admin, 'GET', '/dashboard/tax-impact')).d;
 check('the tax figures cover A, B and C (D has no BIR invoice, E was disapproved)', adm.totals.receipts === 3, JSON.stringify(adm.totals));
 check('tax withheld = 2% of 1,000 + 1% of 1,500 = 35.00', adm.totals.taxWithheld === 35, String(adm.totals.taxWithheld));
 check('potential loss = 2% of the 240 VAT on B = 4.80', adm.totals.potentialLoss === 4.8, String(adm.totals.potentialLoss));
-check('potential savings = 2.40 (A) + 1.20 (C) = 3.60', adm.totals.potentialSavings === 3.6, String(adm.totals.potentialSavings));
+check('no savings figure at all: answering Yes loses nothing', !('potentialSavings' in adm.totals), JSON.stringify(adm.totals));
 check('one answered No, two answered Yes', adm.totals.answeredNo === 1 && adm.totals.answeredYes === 2);
 check('B is the largest loss and says why', adm.worst[0]?.vendor.startsWith('Shell Mandaue') && adm.worst[0].reasons.includes('Tax withheld answered No'), JSON.stringify(adm.worst[0]));
 check('management sees both Med Refs by name', ['Ana Reyes', 'Mark Dela Cruz'].every((n) => adm.people.some((p) => p.name === n)));
 const anaT = (await call(U.ana, 'GET', '/dashboard/tax-impact')).d;
-check("Ana sees only her own: A and C, no loss, 3.60 savings, no one else named", anaT.scope === 'own' && anaT.totals.receipts === 2 && anaT.totals.potentialLoss === 0 && anaT.totals.potentialSavings === 3.6 && anaT.people.length === 0, JSON.stringify(anaT.totals));
+check("Ana sees only her own: A and C, no loss, no one else named", anaT.scope === 'own' && anaT.totals.receipts === 2 && anaT.totals.potentialLoss === 0 && !('potentialSavings' in anaT.totals) && anaT.people.length === 0, JSON.stringify(anaT.totals));
 const markT = (await call(U.mark, 'GET', '/dashboard/tax-impact')).d;
 check("Mark sees only his own: B, with the 4.80 loss", markT.totals.receipts === 1 && markT.totals.potentialLoss === 4.8, JSON.stringify(markT.totals));
 const dash = (await call(U.rica, 'GET', '/dashboard')).d;

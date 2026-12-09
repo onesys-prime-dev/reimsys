@@ -148,7 +148,8 @@ const range = `from=${first}&to=${today()}`;
 const pv = async (payment) => (await call(U.rica, 'GET', `/reports/preview?${range}&payment=${payment}`)).d;
 const [pAll, pPaid, pUnpaid] = [await pv('all'), await pv('paid'), await pv('unpaid')];
 ok('paid + not yet paid = all', pAll.count === pPaid.count + pUnpaid.count && Math.abs(pAll.total - (pPaid.total + pUnpaid.total)) < 0.005);
-ok('the preview gives the paid and unpaid totals', pAll.paid === pPaid.paid && pUnpaid.paid === 0 && Math.abs(pAll.unpaid - pUnpaid.total) < 0.005);
+// "Not yet paid" is the net still to go out, so it is the gross total or less (net-amount.mjs checks the exact figure).
+ok('the preview gives the paid and unpaid totals', pAll.paid === pPaid.paid && pUnpaid.paid === 0 && pAll.unpaid === pUnpaid.unpaid && pAll.unpaid > 0 && pAll.unpaid <= pUnpaid.total);
 const made = await call(U.rica, 'POST', '/reports', { from: first, to: today(), format: 'csv', payment: 'paid' });
 let rep;
 for (let i = 0; i < 40; i++) { rep = (await call(U.rica, 'GET', `/reports/${made.d.report.id}/data`)).d; if (rep.report.status !== 'pending') break; await new Promise((r) => setTimeout(r, 500)); }

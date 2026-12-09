@@ -25,13 +25,13 @@ async function toInvoice(p) {
   await radio(p, 'Yes'); await next(p);
   await radio(p, 'No'); await next(p); // not under the company
 }
-async function fillInvoice(p, name, gross) {
+async function fillInvoice(p, name, gross, type = 'Product') {
   await p.getByLabel('Invoice no.').fill('TF-' + stamp + name);
   await p.getByLabel('Vendor complete name').fill('Tax Form ' + name + ' ' + stamp);
   await p.getByLabel('Vendor complete address').fill('Cebu City');
   await tin(p).fill('123456789 00000');
   await p.getByLabel(/Invoice gross amount/).fill(String(gross));
-  await radio(p, 'Product');
+  await radio(p, type);
   await next(p);
 }
 const vat = async (p, vatable, vatAmt) => { await radio(p, 'Vatable'); await p.getByLabel(/^Vatable amount/).fill(String(vatable)); await p.getByLabel(/^VAT amount/).fill(String(vatAmt)); await p.getByLabel(/^VAT-exempt amount/).fill('0'); await p.getByLabel(/^Discount/).fill('0'); };
@@ -83,9 +83,9 @@ for (const [label, size] of [['computer', { width: 1280, height: 900 }], ['phone
   ok('the TIN typed with a space is stored formatted', true);
   await vat(p, 1000, 120);
   await wh(p, 'No');
-  ok('"No" explains the potential loss in pesos, as potential', /Potential loss: ₱2\.40/.test(await p.locator('[data-testid=tax-impact]').innerText()) && /not verified/.test(await p.locator('[data-testid=tax-impact]').innerText()));
+  ok('a product answered No shows no potential loss: No is the required answer for a product', (await p.locator('[data-testid=tax-impact]').count()) === 0);
   await wh(p, 'Yes');
-  ok('"Yes" explains the potential savings', /Potential savings: ₱2\.40/.test(await p.locator('[data-testid=tax-impact]').innerText()));
+  ok('"Yes" shows no loss and no savings note', (await p.locator('[data-testid=tax-impact]').count()) === 0);
   await wh(p, 'No');
   await p.getByLabel(/^VAT amount/).fill('100');
   ok('a total that does not match is one red note right under the VAT amount, which says what it should be', (await p.locator('.note.bad').count()) === 1 && /total does not match/i.test(await p.locator('.note.bad').innerText()) && /should be about 120.00/.test(await p.locator('.note.bad').innerText()));
@@ -103,7 +103,7 @@ for (const [label, size] of [['computer', { width: 1280, height: 900 }], ['phone
   await p.getByLabel('Specific reason for spending').fill('Supplies'); await chooseCharge(p);
   await radio(p, 'Meal'); await next(p);
   ok('and reach the last step', (await title(p)) === 'Proof and review');
-  ok('where the review shows the potential loss', /Potential loss/.test(await p.locator('.review').innerText()));
+  ok('where the review shows no potential loss for a product', !/Potential loss/.test(await p.locator('.review').innerText()));
   // go back and break the total
   for (let i = 0; i < 2; i++) await p.click('button:has-text("Back")');
   ok('Back reaches the VAT details', (await title(p)) === 'VAT details');
@@ -124,11 +124,21 @@ for (const [label, size] of [['computer', { width: 1280, height: 900 }], ['phone
   await p.waitForURL(/\/receipts\/\d+$/);
   ok('the receipt is submitted', /Submitted/.test(await p.locator('.meta').innerText()));
   const detail = await p.locator('.dgrid').innerText();
-  ok('it shows 123-456-789-00000, Tax withheld and the potential loss', /123-456-789-00000/.test(detail) && /Tax withheld/.test(detail) && /Potential loss/.test(detail) && !/Withheld tax/i.test(detail));
+  ok('it shows 123-456-789-00000 and Tax withheld, and no potential loss for a product', /123-456-789-00000/.test(detail) && /Tax withheld/.test(detail) && !/Potential loss/.test(detail) && !/Withheld tax/i.test(detail));
+
+  console.log(' A service answered No (as an old receipt could be)');
+  await toInvoice(p);
+  await fillInvoice(p, 'S', 1120, 'Service');
+  await vat(p, 1000, 120);
+  await wh(p, 'No');
+  ok('the potential loss is explained in pesos, as potential', /Potential loss: ₱2.40/.test(await p.locator('[data-testid=tax-impact]').innerText()) && /not verified/.test(await p.locator('[data-testid=tax-impact]').innerText()));
+  ok('next to the message that a service must be Yes', (await p.getByTestId('wht-rule-bad').count()) === 1);
+  await wh(p, 'Yes');
+  ok('Yes shows no loss', (await p.locator('[data-testid=tax-impact]').count()) === 0);
 
   console.log(' Tax withheld = Yes');
   await toInvoice(p);
-  await fillInvoice(p, 'B', 1120);
+  await fillInvoice(p, 'B', 1120, 'Service');
   await vat(p, 1000, 120);
   await wh(p, 'Yes');
   await p.getByLabel(/^Vatable amount/).fill('990');

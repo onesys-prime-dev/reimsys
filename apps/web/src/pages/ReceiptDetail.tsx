@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { canViewBatches, classificationText, cleanText, fixStepFor, issueLabel, issuesFor, STATUS_LABEL, TRANSACTION_LABEL, VAT_LABEL, REQUEST_REASON_MAX, type ReceiptAction, type ReturnIssueCode } from '@reimsys/shared';
+import { canViewBatches, classificationText, cleanText, fixStepFor, issueLabel, issuesFor, netAmount, STATUS_LABEL, TRANSACTION_LABEL, VAT_LABEL, REQUEST_REASON_MAX, type ReceiptAction, type ReturnIssueCode } from '@reimsys/shared';
 import { ApiError, api, errMsg, fmtDate, fmtDateTime, money, printUrl } from '../api';
 import { useAuth } from '../auth';
 import { Comments } from '../components/Comments';
@@ -109,6 +109,8 @@ export function ReceiptDetailPage() {
   if (q.isError && isGone(q.error)) return <Empty title="Receipt not found">It may have been removed, or you may not have access. <Link to="/receipts" style={{ color: 'var(--accent)' }}>Back to receipts</Link></Empty>;
   if (q.isError && !r) return <LoadProblem what="This receipt" error={q.error} onRetry={() => void q.refetch()} />;
   if (!r || !me) return <div className="empty">Loading…</div>;
+  // Only an invoice has tax withheld or a discount to take off the gross amount.
+  const net = r.form.birInvoice ? netAmount({ amount: r.amount, discountAmount: r.form.discountAmount, withheld: r.form.withheld, whtAmount: r.form.whtAmount }) : null;
 
   // A reviewer must have opened the evidence since the last submission before checking.
   const since = r.status === 'checked' ? r.checkedAt ?? r.submittedAt : r.submittedAt;
@@ -241,7 +243,7 @@ export function ReceiptDetailPage() {
                   <dt>Payment no.</dt><dd>{r.payment.paymentNo}</dd>
                   <dt>Paid on</dt><dd>{fmtDate(r.payment.paidOn)}</dd>
                   <dt>Method</dt><dd>{r.payment.method}</dd>
-                  <dt>Amount paid</dt><dd>{money(r.payment.amount)}{r.payment.amount < r.amount && <small className="muted"> of {money(r.amount)}</small>}</dd>
+                  <dt>Amount paid</dt><dd>{money(r.payment.amount)}{r.payment.amount < r.toPay && <small className="muted"> of {money(r.toPay)}</small>}</dd>
                   {r.payment.shortReason && <><dt>Why less was paid</dt><dd>{r.payment.shortReason}</dd></>}
                   <dt>Recorded by</dt><dd>{r.payment.recordedBy}{r.payment.recordedAt ? ` · ${fmtDateTime(r.payment.recordedAt)}` : ''}</dd>
                   {r.form.chargeLocation && <><dt>Where to charge</dt><dd>{r.form.chargeLocation.name}</dd></>}
@@ -280,6 +282,7 @@ export function ReceiptDetailPage() {
                 <dt>Invoice date</dt><dd>{fmtDate(r.receiptDate)}</dd>
                 <dt>Type</dt><dd>{r.form.transactionType ? TRANSACTION_LABEL[r.form.transactionType as keyof typeof TRANSACTION_LABEL] ?? r.form.transactionType : r.category?.name ?? '-'}</dd>
                 <dt>Gross amount</dt><dd>{money(r.amount)}</dd>
+                {net !== null && <><dt>Net amount</dt><dd>{money(net)}</dd></>}
                 <dt>Encoded by</dt><dd>{r.encoder.name}</dd>
                 <dt>Description</dt><dd>{r.description || '-'}</dd>
                 {r.checkedBy && <><dt>Checked by</dt><dd>{r.checkedBy}{r.checkedAt ? ` · ${fmtDateTime(r.checkedAt)}` : ''}</dd></>}
@@ -316,10 +319,9 @@ export function ReceiptDetailPage() {
                       <dt>VAT-exempt amount</dt><dd>{r.form.vatExemptAmount === null ? '-' : money(r.form.vatExemptAmount)}</dd>
                       <dt>Discount</dt><dd>{r.form.discountAmount === null ? '-' : money(r.form.discountAmount)}</dd>
                       <dt>Tax withheld</dt><dd>{yn(r.form.withheld)}</dd>
-                      {r.impact.computable && r.impact.difference > 0 && r.form.withheld !== null && <><dt>{r.form.withheld ? 'Potential savings' : 'Potential loss'}</dt><dd>{money(r.impact.difference)} <br /><small className="muted">Estimate only. {r.form.withheld
-                        ? `With withholding, the ${r.impact.rate}% applies to ${money(r.impact.net)} (${money(r.impact.ifYes)}) instead of ${money(r.impact.gross)} (${money(r.impact.ifNo)}).`
-                        : `Without withholding, the ${r.impact.rate}% applies to ${money(r.impact.gross)} (${money(r.impact.ifNo)}) instead of ${money(r.impact.net)} (${money(r.impact.ifYes)}).`}</small></dd></>}
+                      {r.impact.computable && r.impact.potentialLoss > 0 && r.form.withheld === false && <><dt>Potential loss</dt><dd>{money(r.impact.potentialLoss)} <br /><small className="muted">Estimate only. Without withholding, the {r.impact.rate}% applies to {money(r.impact.gross)} ({money(r.impact.ifNo)}) instead of {money(r.impact.net)} ({money(r.impact.ifYes)}).</small></dd></>}
                       {r.form.withheld && <><dt>Withholding</dt><dd>{r.form.whtRate}% · {r.form.whtAmount === null ? '-' : money(r.form.whtAmount)}</dd></>}
+                      {net !== null && <><dt>Net amount</dt><dd>{money(net)}<br /><small className="muted">Gross {money(r.amount)} less tax withheld {money(r.form.withheld ? r.form.whtAmount ?? 0 : 0)} and discount {money(r.form.discountAmount ?? 0)}</small></dd></>}
                     </>
                   )}
                 </dl>
@@ -378,7 +380,7 @@ export function ReceiptDetailPage() {
           <div className="btns"><button className="btn" disabled={act.isPending} onClick={() => setAskEdit(false)}>Cancel</button><button className="btn pri" disabled={act.isPending || q.isFetching} onClick={() => act.mutate({ action: 'withdraw', thenEdit: true })}>Edit receipt</button></div>
         </Modal>
       )}
-      {payOpen && <PayDialog payee={r.encoder.name} lines={[{ id: r.id, refNo: r.refNo, vendor: r.payee, amount: r.amount, version: r.version }]} onClose={() => setPayOpen(false)} onDone={() => { setPayOpen(false); refresh(); }} />}
+      {payOpen && <PayDialog payee={r.encoder.name} lines={[{ id: r.id, refNo: r.refNo, vendor: r.payee, amount: r.amount, toPay: r.toPay, deducted: r.deducted, version: r.version }]} onClose={() => setPayOpen(false)} onDone={() => { setPayOpen(false); refresh(); }} />}
       {modal && modalCfg && <NoteModal receipt={r} action={modal} cfg={modalCfg} required={r.actions.find((a) => a.action === modal)?.note === 'required'} busy={act.isPending} onClose={() => setModal(null)} onSubmit={(note, seen, issues) => act.mutate({ action: modal, note, seen, issues })} />}
     </>
   );
@@ -417,7 +419,7 @@ function NoteModal({ receipt, action, cfg, required: baseRequired, busy, onClose
     <Modal title={cfg.title} onClose={onClose} className={picking ? 'issues-modal' : ''}>
       <div className="callout" style={{ margin: '0 0 14px', display: 'block' }}>
         <b>{receipt.payee}</b>
-        <span style={{ display: 'block' }}>{receipt.refNo} · {money(receipt.amount)}</span>
+        <span style={{ display: 'block' }}>{receipt.refNo} · {money(receipt.amount)}{receipt.toPay !== receipt.amount ? ` · ${money(receipt.toPay)} to pay` : ''}</span>
         {(action === 'approve' || action === 'disapprove' || action === 'reserve' || action === 'release') && (
           <span style={{ display: 'block', color: 'var(--muted)' }}>
             {receipt.checkedBy ? `Checked by ${receipt.checkedBy}${receipt.checkedAt ? ` on ${fmtDateTime(receipt.checkedAt)}` : ''}` : 'Not checked yet'}

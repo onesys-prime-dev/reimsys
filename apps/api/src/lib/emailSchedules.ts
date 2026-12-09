@@ -4,6 +4,7 @@ import { prisma } from '../db.js';
 import { payableSince, waitsForClose } from './batches.js';
 import { queueEmail } from './email.js';
 import { renderEmail } from './emailTemplates.js';
+import { PAY_FIELDS, toPay } from './receipts.js';
 
 /** Your own reminder emails (Access → Email schedules). A worker looks every minute for the ones that are due. */
 
@@ -19,7 +20,7 @@ interface Waiting { id: number; line: string; days: number; encoderId: number }
 async function waiting(steps: ReminderStage[], minDays: number, now: Date): Promise<Waiting[]> {
   const rows = await prisma.receipt.findMany({
     where: { status: { in: steps.map((s) => STATUS_FOR[s]) } },
-    select: { id: true, refNo: true, payee: true, amount: true, status: true, encoderId: true, submittedAt: true, checkedAt: true, decidedAt: true, updatedAt: true, batch: { select: { closedAt: true } } },
+    select: { id: true, refNo: true, payee: true, status: true, encoderId: true, submittedAt: true, checkedAt: true, decidedAt: true, updatedAt: true, batch: { select: { closedAt: true } }, ...PAY_FIELDS },
     orderBy: { id: 'asc' },
     take: 5000,
   });
@@ -31,7 +32,7 @@ async function waiting(steps: ReminderStage[], minDays: number, now: Date): Prom
     const days = (now.getTime() - since.getTime()) / DAY;
     if (days < minDays) continue;
     const whole = Math.floor(days);
-    out.push({ id: r.id, encoderId: r.encoderId, days, line: `${r.refNo} · ${r.payee} (${peso(Number(r.amount))}): ${REMINDER_LABEL[stage]}${whole >= 1 ? ` for ${whole} day${whole === 1 ? '' : 's'}` : ' (less than a day)'}` });
+    out.push({ id: r.id, encoderId: r.encoderId, days, line: `${r.refNo} · ${r.payee} (${peso(stage === 'pay' ? toPay(r) : Number(r.amount))}): ${REMINDER_LABEL[stage]}${whole >= 1 ? ` for ${whole} day${whole === 1 ? '' : 's'}` : ' (less than a day)'}` });
   }
   return out.sort((a, b) => b.days - a.days);
 }

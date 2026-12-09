@@ -7,7 +7,7 @@ import { waitsForClose } from './batches.js';
 import { badRequest, conflict, forbidden, notFound } from './errors.js';
 import { getPaymentMethods } from './paymentMethods.js';
 import { announcePaid } from './paymentNotices.js';
-import { visibleWhere } from './receipts.js';
+import { deducted, toPay, visibleWhere } from './receipts.js';
 import { nextPaymentNo } from './sequence.js';
 import { removeFile, saveFile, sha256Of, sniff } from './storage.js';
 
@@ -49,7 +49,7 @@ export async function recordPayments(
     if (body.lines.find((l) => l.receiptId === r.id)!.version !== r.version) throw conflict(`${r.refNo} changed since you opened it. Reload and try again.`, 'RECORD_CHANGED');
   }
   if (opts.onePerson && new Set(receipts.map((r) => r.encoderId)).size !== 1) throw badRequest('One payment can only cover the receipts of one person.', 'MIXED_PAYEES');
-  const issue = paymentIssues(body, new Map(receipts.map((r) => [r.id, Number(r.amount)])))[0];
+  const issue = paymentIssues(body, new Map(receipts.map((r) => [r.id, toPay(r)])))[0];
   if (issue) {
     const ref = receipts.find((r) => r.id === issue.receiptId)?.refNo;
     throw badRequest(ref ? `${ref}: ${issue.message}` : issue.message, issue.code);
@@ -102,7 +102,7 @@ export async function recordPayments(
     }
     await announcePaid({
       payeeId: p.payeeId, paymentNo: p.paymentNo, method, paidOn: body.paidOn, actorName: auth.user.name,
-      lines: lines.map((l) => { const r = receipts.find((x) => x.id === l.receiptId)!; return { id: r.id, refNo: r.refNo, payee: r.payee, amount: Number(r.amount), paid: l.amount }; }),
+      lines: lines.map((l) => { const r = receipts.find((x) => x.id === l.receiptId)!; return { id: r.id, refNo: r.refNo, payee: r.payee, amount: Number(r.amount), due: toPay(r), deducted: deducted(r), paid: l.amount }; }),
     });
   }
   return payments.map((p) => { const lines = linesOf(p.payeeId); return { ...p, count: lines.length, total: totalOf(lines) }; });

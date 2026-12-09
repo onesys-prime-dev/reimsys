@@ -1,5 +1,5 @@
 import { cut, isRealDay } from './text';
-import { CLASSIFICATIONS, CLASSIFICATION_LABEL, RECEIPT_STATUSES, STATUS_LABEL, type ReceiptStatus } from './receipts';
+import { CLASSIFICATIONS, CLASSIFICATION_LABEL, RECEIPT_STATUSES, STATUS_LABEL, TRANSACTION_TYPES, type ReceiptStatus } from './receipts';
 
 /**
  * Searching receipts with any hint: every word must be found somewhere on the receipt (vendor, reason, address, notes,
@@ -49,7 +49,7 @@ export function labelMatches(t: string) {
   return {
     statuses: RECEIPT_STATUSES.filter((s) => STATUS_LABEL[s].toLowerCase().startsWith(w)),
     classifications: CLASSIFICATIONS.filter((c) => CLASSIFICATION_LABEL[c].toLowerCase().includes(w)) as string[],
-    types: ['product', 'service'].filter((x) => x.startsWith(w)),
+    types: TRANSACTION_TYPES.filter((x) => x.startsWith(w)) as string[],
   };
 }
 

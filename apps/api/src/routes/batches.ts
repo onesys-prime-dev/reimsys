@@ -14,7 +14,7 @@ import { isAlreadyOpen, isoDate, openBatch, openBatchOf, today } from '../lib/ba
 import { HttpError, badRequest, conflict, forbidden, notFound } from '../lib/errors.js';
 import { notify, usersWithPermission } from '../lib/notify.js';
 import { recordPayments } from '../lib/payments.js';
-import { receiptBrief, receiptInclude, visibleWhere } from '../lib/receipts.js';
+import { PAY_FIELDS, deducted, receiptBrief, receiptInclude, toPay, visibleWhere } from '../lib/receipts.js';
 import { requireAuth, requirePerm } from '../middleware/auth.js';
 import { runAction } from './receipts.js';
 import type { AuthContext } from '../types.js';
@@ -33,6 +33,8 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: EVI
 const payLimiter = rateLimit({ windowMs: 60_000, limit: 60, standardHeaders: true, legacyHeaders: false, message: { error: { code: 'RATE_LIMIT', message: 'Too many payments in a minute. Wait a moment.' } } });
 const php = (n: number) => 'PHP ' + n.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const totalOfRows = (rows: { amount: unknown }[]) => rows.reduce((s, r) => s + Math.round(Number(r.amount) * 100), 0) / 100;
+/** Accounting is shown what to pay (the net amounts); everyone else the receipt amounts. */
+const dueRows = (rows: Parameters<typeof toPay>[0][]) => rows.map((r) => ({ amount: toPay(r) }));
 const listOf = (rows: { refNo: string; payee: string; amount: unknown }[]) => {
   const shown = rows.slice(0, 30).map((r) => `• ${r.refNo} · ${r.payee} · ${php(Number(r.amount))}`);
   return [...shown, ...(rows.length > shown.length ? [`… and ${rows.length - shown.length} more`] : [])].join('\n');
@@ -201,6 +203,8 @@ batchesRouter.get('/:id', async (req, res) => {
       ...batchHead(b),
       count: rows.length,
       total: totalOfRows(rows),
+      // What this person would pay now, which is less than the receipts when tax was withheld or there was a discount.
+      toPay: steps.includes('pay') && b.closedAt ? totalOfRows(dueRows(rows.filter((r) => isReady(auth, 'pay', r)))) : 0,
       counts,
       // Receipts in the batch at a step this person cannot see (Accounting sees only what is approved or paid).
       hidden: all - rows.length,
@@ -212,7 +216,7 @@ batchesRouter.get('/:id', async (req, res) => {
       ready: Object.fromEntries(steps.map((s) => [s, stepNow(s) ? rows.filter((r) => isReady(auth, s, r)).length : 0])),
       receipts: rows.map((r) => ({ ...receiptBrief(r), readyFor: readyFor(r) })),
       // What the payment form needs for the receipts this person may pay now. Nothing is paid while the batch is open.
-      payable: steps.includes('pay') && b.closedAt ? rows.filter((r) => isReady(auth, 'pay', r)).map((r) => ({ id: r.id, refNo: r.refNo, vendor: r.payee, amount: Number(r.amount), version: r.version, person: r.encoder.name, personId: r.encoder.id })) : [],
+      payable: steps.includes('pay') && b.closedAt ? rows.filter((r) => isReady(auth, 'pay', r)).map((r) => ({ id: r.id, refNo: r.refNo, vendor: r.payee, amount: Number(r.amount), toPay: toPay(r), deducted: deducted(r), version: r.version, person: r.encoder.name, personId: r.encoder.id })) : [],
     },
   });
 });
@@ -251,13 +255,14 @@ batchesRouter.post('/:id/close', async (req, res) => {
 
 /** Closing is the signal to reimburse: Accounting hears once, with what is ready to pay now. */
 async function announceClosed(auth: AuthContext, b: BatchRow) {
-  const rows = await prisma.receipt.findMany({ where: { batchId: b.id }, select: { refNo: true, payee: true, amount: true, status: true }, orderBy: { id: 'asc' } });
+  const rows = await prisma.receipt.findMany({ where: { batchId: b.id }, select: { refNo: true, payee: true, status: true, ...PAY_FIELDS }, orderBy: { id: 'asc' } });
   const ready = rows.filter((r) => r.status === 'approved');
+  const asPaid = (list: typeof rows) => list.map((r) => ({ ...r, amount: toPay(r) }));
   const later = rows.filter((r) => ['submitted', 'checked', 'reserved', 'returned'].includes(r.status)).length;
   const whose = b.owner?.name ?? b.createdBy.name;
-  const summary = `${whose}'s batch is closed. ${ready.length} receipt${ready.length === 1 ? ' is' : 's are'} ready to pay (${php(totalOfRows(ready))})${later ? `, ${later} still being checked or approved` : ''}.`;
+  const summary = `${whose}'s batch is closed. ${ready.length} receipt${ready.length === 1 ? ' is' : 's are'} ready to pay (${php(totalOfRows(dueRows(ready)))})${later ? `, ${later} still being checked or approved` : ''}.`;
   const payers = (await usersWithPermission('payment.mark')).filter((id) => id !== auth.user.id && id !== b.owner?.id);
-  await notify({ userIds: payers, type: 'batch.closed', batchId: b.id, text: `${b.code}: ${summary}`, email: { template: 'batch_update', data: { actorName: auth.user.name, batchCode: batchLabel(b), summary, receiptList: listOf(ready.length ? ready : rows) } } });
+  await notify({ userIds: payers, type: 'batch.closed', batchId: b.id, text: `${b.code}: ${summary}`, email: { template: 'batch_update', data: { actorName: auth.user.name, batchCode: batchLabel(b), summary, receiptList: listOf(asPaid(ready.length ? ready : rows)) } } });
 }
 
 batchesRouter.post('/:id/reopen', requirePerm('batch.override'), async (req, res) => {
@@ -289,7 +294,7 @@ batchesRouter.post('/:id/process', async (req, res) => {
   const b = await loadBatch(auth, idParam(req.params.id));
   const rows = await prisma.receipt.findMany({
     where: { AND: [{ batchId: b.id }, visibleWhere(auth), readyWhere(auth, step)] },
-    select: { id: true, refNo: true, version: true, encoderId: true, checkedById: true, payee: true, amount: true },
+    select: { id: true, refNo: true, version: true, encoderId: true, checkedById: true, payee: true, ...PAY_FIELDS },
     orderBy: { id: 'asc' }, take: BATCH_MAX,
   });
   if (!rows.length) throw conflict(`Nothing in this batch is waiting for you to ${step}.`, 'NOTHING_READY');
@@ -303,14 +308,14 @@ batchesRouter.post('/:id/process', async (req, res) => {
       results.push({ id: r.id, refNo: r.refNo, ok: false, message: e instanceof HttpError ? e.message : 'Something went wrong.' });
     }
   }
-  const done = rows.filter((r) => results.find((x) => x.id === r.id)!.ok).map((r) => ({ ...r, amount: Number(r.amount) }));
+  const done = rows.filter((r) => results.find((x) => x.id === r.id)!.ok).map((r) => ({ ...r, amount: Number(r.amount), due: toPay(r) }));
   await audit(req, { action: 'batch.processed', entityType: 'batch', entityId: b.id, summary: `ran "${step}" on batch ${b.code}: ${done.length} of ${rows.length} done`, after: { action: step, done: done.map((r) => r.refNo), skipped: results.filter((x) => !x.ok).map((x) => x.refNo) } });
   if (done.length) await announceBatch(auth, b, step, done);
   res.json({ results, done: done.length, skipped: results.length - done.length });
 });
 
 /** One notice (and email where the single-receipt step would email) per person, listing their receipts. */
-async function announceBatch(auth: AuthContext, b: { id: number; code: string; name: string | null; closedAt: Date | null }, step: BatchAction, done: { id: number; refNo: string; encoderId: number; checkedById: number | null; payee: string; amount: number }[]) {
+async function announceBatch(auth: AuthContext, b: { id: number; code: string; name: string | null; closedAt: Date | null }, step: BatchAction, done: { id: number; refNo: string; encoderId: number; checkedById: number | null; payee: string; amount: number; due: number }[]) {
   const who = auth.user.name;
   const label = batchLabel(b);
   const mail = (summary: string, rows: typeof done) => ({ actorName: who, batchCode: label, summary, receiptList: listOf(rows) });
@@ -341,7 +346,7 @@ async function announceBatch(auth: AuthContext, b: { id: number; code: string; n
   if (!b.closedAt) return;
   const payers = others(await usersWithPermission('payment.mark')).filter((id) => !people.has(id));
   const summary = `${batchDoneText('approve', done.length)} by ${who} and ${done.length === 1 ? 'is' : 'are'} ready to pay.`;
-  await notify({ userIds: payers, type: 'batch.ready_to_pay', batchId: b.id, text: `${label}: ${summary}`, email: { template: 'batch_update', data: mail(summary, done) } });
+  await notify({ userIds: payers, type: 'batch.ready_to_pay', batchId: b.id, text: `${label}: ${summary}`, email: { template: 'batch_update', data: mail(summary, done.map((r) => ({ ...r, amount: r.due }))) } });
 }
 
 /** Pays a closed batch: one date, method and proof, one payment per person. Every receipt must still be in it and payable, or nothing is recorded. */

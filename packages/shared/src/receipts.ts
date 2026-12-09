@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { DEFAULT_SETTINGS, type AppSettings } from './settings';
 import { RETURN_ISSUE_CODES } from './returnIssues';
-import { formatTin, isCompleteTin, round2, vatChecks } from './tax';
+import { amountToPay, formatTin, isCompleteTin, round2, vatChecks } from './tax';
 import { isRealDay } from './text';
 export const RECEIPT_STATUSES = ['draft', 'submitted', 'returned', 'checked', 'approved', 'disapproved', 'reserved', 'paid'] as const;
 export type ReceiptStatus = (typeof RECEIPT_STATUSES)[number];
@@ -65,9 +65,22 @@ const money = (label: string) =>
 const optional = <T extends z.ZodTypeAny>(t: T) => z.preprocess((v) => (v === '' || v === undefined ? null : v), t.nullish());
 const flag = z.preprocess((v) => (v === 'true' || v === 'yes' ? true : v === 'false' || v === 'no' ? false : v), z.boolean({ error: 'Choose Yes or No.' }));
 
-export const TRANSACTION_TYPES = ['product', 'service'] as const;
+export const TRANSACTION_TYPES = ['product', 'service', 'rental'] as const;
 export const VAT_TYPES = ['vatable', 'non_vatable'] as const;
-export const TRANSACTION_LABEL: Record<(typeof TRANSACTION_TYPES)[number], string> = { product: 'Product', service: 'Service' };
+export const TRANSACTION_LABEL: Record<(typeof TRANSACTION_TYPES)[number], string> = { product: 'Product', service: 'Service', rental: 'Rental' };
+const TYPE_CHOICE = 'Choose Product, Service or Rental.';
+
+/** Whether tax has to be withheld, by Business transaction: none on a product, tax on a service or a rental. null: no rule (no type chosen yet). */
+export function withholdingForType(type: string | null | undefined): boolean | null {
+  return type === 'product' ? false : type === 'service' || type === 'rental' ? true : null;
+}
+/** The sentence shown when "Tax withheld?" does not match the Business transaction, or '' when it does (or when there is nothing to compare yet). */
+export function withholdingMismatch(type: string | null | undefined, withheld: boolean | null | undefined): string {
+  const must = withholdingForType(type);
+  if (must === null || withheld === null || withheld === undefined || withheld === must) return '';
+  const name = TRANSACTION_LABEL[type as keyof typeof TRANSACTION_LABEL].toLowerCase();
+  return `Tax withheld must be ${must ? 'Yes' : 'No'} because the business transaction is ${name}. If that is not right, go back and change the business transaction.`;
+}
 /** In the same order and words as the client's Google Form. "Other" comes with the person's own words. */
 export const CLASSIFICATIONS = ['fuel', 'meal_personal', 'meeting', 'notarial', 'parking', 'printing', 'representation_meal', 'representation_recreation', 'transportation', 'other'] as const;
 export const CLASSIFICATION_LABEL: Record<(typeof CLASSIFICATIONS)[number], string> = {
@@ -96,7 +109,7 @@ const receiptShape = z.object({
   vendorAddress: optional(z.string().trim().max(300)),
   vendorTin: optional(z.string().trim().max(30).refine((s) => s === '' || /\d/.test(s), 'The TIN is made of numbers: 14 digits, written 000-000-000-00000.').transform(formatTin).refine((s) => s === '' || isCompleteTin(s), 'Enter the complete TIN: 14 digits, written 000-000-000-00000.').transform((s) => s || null)),
   amount: z.coerce.number({ error: 'Enter a valid amount.' }).positive('Enter an amount greater than zero.').max(9_999_999.99, 'That amount is too large.').transform(round2),
-  transactionType: optional(z.enum(TRANSACTION_TYPES, { error: 'Choose Product or Service.' })),
+  transactionType: optional(z.enum(TRANSACTION_TYPES, { error: TYPE_CHOICE })),
   vatType: optional(z.enum(VAT_TYPES)),
   vatableAmount: optional(money('vatable amount')),
   vatAmount: optional(money('VAT amount')),
@@ -109,9 +122,11 @@ const receiptShape = z.object({
   description: z.string().trim().max(500).nullish(),
 });
 
+export const NOTHING_LEFT = 'The discount and the tax withheld must be less than the gross amount.';
+
 /** What the "it depends on the answers" rules look at. Every field may be missing. */
 interface Answers {
-  birInvoice?: boolean | null; invoiceUnderCompany?: boolean | null; reasonForSpending?: string | null; classification?: string | null; classificationOther?: string | null; transactionType?: string | null; seenCompany?: boolean | null; seenTin?: boolean | null; seenAddress?: boolean | null; noBirReason?: string | null;
+  amount?: number | null; birInvoice?: boolean | null; invoiceUnderCompany?: boolean | null; reasonForSpending?: string | null; classification?: string | null; classificationOther?: string | null; transactionType?: string | null; seenCompany?: boolean | null; seenTin?: boolean | null; seenAddress?: boolean | null; noBirReason?: string | null;
   invoiceNo?: string | null; vendorAddress?: string | null; vendorTin?: string | null; vatType?: string | null;
   vatableAmount?: number | null; vatAmount?: number | null; vatExemptAmount?: number | null; discountAmount?: number | null; withheld?: boolean | null; whtRate?: number | null; whtAmount?: number | null;
   chargeLocationId?: number | null;
@@ -129,7 +144,7 @@ function conditionalIssues(d: Answers, rules: AppSettings, extras = true): { pat
       need(d.seenTin, 'seenTin', 'Tick to confirm the TIN can be seen completely on the invoice.');
       need(d.seenAddress, 'seenAddress', 'Tick to confirm the complete address can be seen on the invoice.');
     }
-    need(d.transactionType, 'transactionType', 'Choose Product or Service.');
+    need(d.transactionType, 'transactionType', TYPE_CHOICE);
     if (rules.requireInvoiceNo) need(d.invoiceNo, 'invoiceNo', 'Enter the invoice number.');
     if (rules.requireVendorAddress) need(d.vendorAddress, 'vendorAddress', 'Enter the vendor address.');
     if (rules.requireVendorTin) need(d.vendorTin, 'vendorTin', 'Enter the vendor TIN.');
@@ -140,7 +155,11 @@ function conditionalIssues(d: Answers, rules: AppSettings, extras = true): { pat
       missing(d.vatExemptAmount, 'vatExemptAmount', 'Enter the VAT-exempt amount, or 0 if there is none.');
       missing(d.discountAmount, 'discountAmount', 'Enter the discount, or 0 if there is none.');
     }
+    // The net amount is what gets paid, so something has to be left of the gross amount.
+    if (typeof d.amount === 'number' && d.amount > 0) need(amountToPay({ amount: d.amount, discountAmount: d.discountAmount, withheld: d.withheld, whtAmount: d.whtAmount }) > 0, 'discountAmount', NOTHING_LEFT);
     if (rules.askWithholding) missing(d.withheld, 'withheld', 'Choose Yes or No.');
+    // Product: No. Service and rental: Yes. Not checked when the withholding question is turned off (the answer is then always No).
+    if (rules.askWithholding) { const m = withholdingMismatch(d.transactionType, d.withheld); if (m) out.push({ path: 'withheld', message: m }); }
     if (d.withheld && rules.askWithholding) {
       missing(d.whtRate, 'whtRate', 'Enter the withholding tax rate.');
       missing(d.whtAmount, 'whtAmount', 'Enter the withholding tax amount.');
@@ -179,7 +198,7 @@ export function receiptProblems(raw: Record<string, unknown>, rules: AppSettings
   const b = (v: unknown) => (v === true || v === 'yes' || v === 'true' ? true : v === false || v === 'no' || v === 'false' ? false : null);
   const t = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
   for (const i of conditionalIssues({
-    birInvoice: b(raw.birInvoice), invoiceUnderCompany: b(raw.invoiceUnderCompany), reasonForSpending: t(raw.reasonForSpending), classification: t(raw.classification), classificationOther: t(raw.classificationOther), transactionType: t(raw.transactionType), seenCompany: raw.seenCompany === true, seenTin: raw.seenTin === true, seenAddress: raw.seenAddress === true, noBirReason: t(raw.noBirReason),
+    amount: n(raw.amount), birInvoice: b(raw.birInvoice), invoiceUnderCompany: b(raw.invoiceUnderCompany), reasonForSpending: t(raw.reasonForSpending), classification: t(raw.classification), classificationOther: t(raw.classificationOther), transactionType: t(raw.transactionType), seenCompany: raw.seenCompany === true, seenTin: raw.seenTin === true, seenAddress: raw.seenAddress === true, noBirReason: t(raw.noBirReason),
     invoiceNo: t(raw.invoiceNo), vendorAddress: t(raw.vendorAddress), vendorTin: t(raw.vendorTin), vatType: t(raw.vatType),
     vatableAmount: n(raw.vatableAmount), vatAmount: n(raw.vatAmount), vatExemptAmount: n(raw.vatExemptAmount), discountAmount: n(raw.discountAmount), withheld: b(raw.withheld), whtRate: n(raw.whtRate), whtAmount: n(raw.whtAmount),
     chargeLocationId: n(raw.chargeLocationId),

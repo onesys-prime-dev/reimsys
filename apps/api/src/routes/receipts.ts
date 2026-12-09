@@ -8,6 +8,7 @@ import {
   type ReceiptAction, type ReceiptStatus, canEditReceipt, transitionFor, bulkSchema, commentSchema,
   cleanFormData, VAT_LABEL, classificationText, issuesText, issuesFor, joinIssues, fixStepFor, RETURN_ISSUE_CODES, type ReturnIssueCode,
   BATCH_MAX, lateAnswerSchema, lateRejectSchema, lateRequestSchema,
+  NOTHING_LEFT,
 } from '@reimsys/shared';
 import { fmtDay, isAlreadyOpen, isoDate, joinOnSubmit, placeOf, waitsForClose } from '../lib/batches.js';
 import { createOnce, requestKeySchema } from '../lib/createOnce.js';
@@ -19,7 +20,7 @@ import { enqueue } from '../lib/jobs.js';
 import { getSettings } from '../lib/appSettings.js';
 import { receiptData } from '../lib/emailTemplates.js';
 import { notify, receiptUrl, usersWithPermission } from '../lib/notify.js';
-import { assertOwner, typeLabel, dateOnly, filterWhere, loadVisible, receiptBrief, receiptDetail, receiptInclude, visibleWhere } from '../lib/receipts.js';
+import { assertOwner, typeLabel, dateOnly, dueText, filterWhere, loadVisible, receiptBrief, receiptDetail, receiptInclude, toPay, visibleWhere } from '../lib/receipts.js';
 import { nextDocNo, nextReceiptRef } from '../lib/sequence.js';
 import { copyFile, readFile, removeFile, saveFile, sha256Of, sniff } from '../lib/storage.js';
 import { toCsv } from '../lib/reports.js';
@@ -96,8 +97,8 @@ receiptsRouter.get('/export', async (req, res) => {
   const q = listQuerySchema.parse({ ...req.query, page: 1, pageSize: 100 });
   const where: Prisma.ReceiptWhereInput = { AND: [visibleWhere(req.auth!), filterWhere(q)] };
   const rows = await prisma.receipt.findMany({ where, include: receiptInclude, orderBy: { id: 'asc' }, take: 20000 });
-  const head = ['Reference', 'Status', 'Invoice date', 'Invoice no.', 'Vendor', 'Vendor TIN', 'Vendor address', 'Type', 'BIR invoice', 'Gross amount (PHP)', 'VAT type', 'Vatable amount', 'VAT amount', 'Tax withheld', 'Withholding rate %', 'Withholding amount', 'Classification', 'Reason for spending', 'Description', 'Encoded by', 'Document no.', 'Payment no.', 'Paid on', 'Amount paid (PHP)', 'VAT-exempt amount', 'Discount', 'Where to charge', 'Batch', 'Added late'];
-  const data = rows.map((r) => [r.refNo, r.status, dateOnly(r.receiptDate), r.invoiceNo ?? '', r.payee, r.vendorTin ?? '', r.vendorAddress ?? '', typeLabel(r), yn(r.birInvoice), Number(r.amount), r.vatType ? VAT_LABEL[r.vatType as keyof typeof VAT_LABEL] ?? r.vatType : '', num(r.vatableAmount), num(r.vatAmount), yn(r.withheld), num(r.whtRate), num(r.whtAmount), classificationText(r.classification, r.classificationOther), r.reasonForSpending ?? '', r.description ?? '', r.encoder.name, r.document?.docNo ?? '', r.payment?.paymentNo ?? '', r.payment ? dateOnly(r.payment.paidOn) : '', num(r.paidAmount), num(r.vatExemptAmount), num(r.discountAmount), r.chargeLocation?.name ?? '', r.batch?.code ?? '', r.batchLateNote ? `Yes: ${r.batchLateNote}` : '']);
+  const head = ['Reference', 'Status', 'Invoice date', 'Invoice no.', 'Vendor', 'Vendor TIN', 'Vendor address', 'Type', 'BIR invoice', 'Gross amount (PHP)', 'VAT type', 'Vatable amount', 'VAT amount', 'Tax withheld', 'Withholding rate %', 'Withholding amount', 'Classification', 'Reason for spending', 'Description', 'Encoded by', 'Document no.', 'Payment no.', 'Paid on', 'Amount paid (PHP)', 'VAT-exempt amount', 'Discount', 'Where to charge', 'Batch', 'Added late', 'Net amount (PHP)'];
+  const data = rows.map((r) => [r.refNo, r.status, dateOnly(r.receiptDate), r.invoiceNo ?? '', r.payee, r.vendorTin ?? '', r.vendorAddress ?? '', typeLabel(r), yn(r.birInvoice), Number(r.amount), r.vatType ? VAT_LABEL[r.vatType as keyof typeof VAT_LABEL] ?? r.vatType : '', num(r.vatableAmount), num(r.vatAmount), yn(r.withheld), num(r.whtRate), num(r.whtAmount), classificationText(r.classification, r.classificationOther), r.reasonForSpending ?? '', r.description ?? '', r.encoder.name, r.document?.docNo ?? '', r.payment?.paymentNo ?? '', r.payment ? dateOnly(r.payment.paidOn) : '', num(r.paidAmount), num(r.vatExemptAmount), num(r.discountAmount), r.chargeLocation?.name ?? '', r.batch?.code ?? '', r.batchLateNote ? `Yes: ${r.batchLateNote}` : '', toPay(r)]);
   await audit(req, { action: 'receipt.exported', entityType: 'export', summary: `exported ${rows.length} receipt${rows.length === 1 ? '' : 's'} as ${format.toUpperCase()}` });
   const stamp = new Date().toISOString().slice(0, 10);
   if (format === 'csv') {
@@ -108,7 +109,8 @@ receiptsRouter.get('/export', async (req, res) => {
   const ws = wb.addWorksheet('Receipts');
   ws.addRow(head).font = { bold: true };
   data.forEach((d) => ws.addRow(d));
-  for (const c of [10, 12, 13, 15, 16, 24]) ws.getColumn(c).numFmt = '#,##0.00';
+  for (const c of [10, 12, 13, 15, 16, 24, head.length]) ws.getColumn(c).numFmt = '#,##0.00';
+  ws.getColumn(head.length).width = 18;
   [16, 12, 13, 16, 28, 18, 30, 10, 11, 16, 12, 14, 12, 10, 12, 14, 22, 30, 30, 20, 16, 18, 12, 16].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
   ws.views = [{ state: 'frozen', ySplit: 1 }];
   res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').attachment(`receipts-${stamp}.xlsx`).send(Buffer.from(await wb.xlsx.writeBuffer()));
@@ -371,6 +373,8 @@ async function assertSubmittable(r: Awaited<ReturnType<typeof loadVisible>>) {
   if (r.birInvoice && (r.vatExemptAmount === null || r.discountAmount === null)) missing.push('the VAT-exempt amount and discount');
   if (missing.length) throw badRequest(`Open the receipt and complete ${missing.join(', ')} before submitting.`, 'FORM_INCOMPLETE');
   if (r.vendorTin && !isCompleteTin(r.vendorTin)) throw badRequest('Enter the complete vendor TIN (000-000-000-00000) before submitting.', 'TIN_INCOMPLETE');
+  // A receipt saved before this rule: with nothing left to pay it could be approved and then never be marked as paid.
+  if (toPay(r) <= 0) throw badRequest(NOTHING_LEFT, 'NOTHING_TO_PAY');
 }
 
 /** What submitting writes, whatever way the receipt was sent: reviewing starts again from the beginning. */
@@ -448,6 +452,7 @@ export async function runAction(req: import('express').Request, action: ReceiptA
   if (action === 'release') data.lastNote = null;
   if (action === 'undo') Object.assign(data, { decidedById: null, decidedAt: null, decisionNote: null, lastNote: null });
   // The payment row stays (it is the record of what happened); only the receipt's link to it is cleared.
+  // The document is made again further down: one made before net amounts were paid would still name the gross as approved.
   if (action === 'reverse_payment') Object.assign(data, { paymentId: null, paidAmount: null, paidShortReason: null, paidAt: null });
   if (action === 'approve' || action === 'disapprove') Object.assign(data, { decidedById: auth.user.id, decidedAt: now, decisionNote: note, lastNote: action === 'disapprove' ? note : null });
 
@@ -466,7 +471,7 @@ export async function runAction(req: import('express').Request, action: ReceiptA
   });
   // Two first submits at once both try to open a batch: the second finds the one just opened and joins it.
   await apply().catch((e) => { if (action === 'submit' && isAlreadyOpen(e)) return apply(); throw e; });
-  if (action === 'approve') await enqueue('document', { receiptId: r.id });
+  if (action === 'approve' || (action === 'reverse_payment' && r.document && toPay(r) !== Number(r.amount))) await enqueue('document', { receiptId: r.id });
   if (action === 'undo' && r.document?.filePath) await removeFile(r.document.filePath).catch(() => undefined);
 
   await audit(req, {
@@ -498,7 +503,7 @@ export async function runAction(req: import('express').Request, action: ReceiptA
   if (action === 'request' && r.checkedById && r.checkedById !== auth.user.id) await notify({ userIds: [r.checkedById], type: 'receipt.requested', receiptId: r.id, text: `${who} asked the Med Ref for more proof on ${ref}. It will come back to you to check.` });
   if (action === 'approve') await notify({ userIds: [r.encoderId, ...others([r.checkedById])], type: 'receipt.approved', receiptId: r.id, text: `${ref} was approved. Document ${docNo} is ready.`, email: { template: 'approved', data: mail } });
   // Accounting cannot pay while the batch is open: they hear when the Med Ref closes it.
-  if (action === 'approve' && !waitsForClose(r.batchId ? await prisma.batch.findUnique({ where: { id: r.batchId }, select: { closedAt: true } }) : null)) await notify({ userIds: others(await usersWithPermission('payment.mark')).filter((id) => id !== r.encoderId), type: 'receipt.ready_to_pay', receiptId: r.id, text: `${ref} was approved and is ready to pay.`, email: { template: 'ready_to_pay', data: mail } });
+  if (action === 'approve' && !waitsForClose(r.batchId ? await prisma.batch.findUnique({ where: { id: r.batchId }, select: { closedAt: true } }) : null)) await notify({ userIds: others(await usersWithPermission('payment.mark')).filter((id) => id !== r.encoderId), type: 'receipt.ready_to_pay', receiptId: r.id, text: `${ref} was approved and is ready to pay.`, email: { template: 'ready_to_pay', data: { ...mail, amount: dueText(r) } } });
   if (action === 'reverse_payment') await notify({ userIds: [r.encoderId], type: 'payment.reversed', receiptId: r.id, text: `The payment for ${ref} was reversed. ${note}`, email: { template: 'payment_reversed', data: { ...mail, paymentNo: r.payment?.paymentNo ?? '' } } });
   if (action === 'disapprove') await notify({ userIds: [r.encoderId, ...others([r.checkedById])], type: 'receipt.disapproved', receiptId: r.id, text: `${ref} was disapproved. ${note}`, email: { template: 'disapproved', data: mail } });
   if (action === 'reserve') await notify({ userIds: [r.encoderId, ...others([r.checkedById])], type: 'receipt.reserved', receiptId: r.id, text: `${ref} is on hold. ${note}`, email: { template: 'reserved', data: mail } });

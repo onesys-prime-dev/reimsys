@@ -12,6 +12,8 @@ import { TaxImpactSummary } from './TaxImpact';
 interface Dash {
   counts: Record<string, number>;
   sums: Record<string, number>;
+  /** Net total of the approved receipts not paid yet. */
+  approvedDue: number;
   queueTitle: string;
   queueTotal: number;
   paidThisMonth: { count: number; total: number };
@@ -81,7 +83,7 @@ export function DashboardPage() {
     ] : kind === 'decide' ? [
       { label: 'To decide', value: n('checked'), to: '/receipts', alert: true },
       { label: 'On hold', value: n('reserved'), to: '/receipts' },
-      { label: 'Approved, not paid', value: money(d.data?.sums.approved ?? 0), to: '/receipts' },
+      { label: 'Approved, not paid', value: money(d.data?.approvedDue ?? 0), to: '/receipts' },
       { label: 'Paid', value: money(d.data?.sums.paid ?? 0), to: '/receipts' },
     ] : kind === 'pay' ? [
       { label: 'To pay', value: d.data?.payable?.count ?? 0, to: '/pay', alert: true },
@@ -122,7 +124,7 @@ export function DashboardPage() {
             </div>
           )}
           <div className="dscroll">
-          {d.data?.queue.map((r) => <ReceiptRow key={r.id} r={r} showEncoder={kind !== 'receipt'} />)}
+          {d.data?.queue.map((r) => <ReceiptRow key={r.id} r={r} showEncoder={kind !== 'receipt'} showToPay={kind === 'pay'} />)}
           {d.data && !d.data.queue.length && <Empty title="You are all caught up">Nothing needs your attention right now.</Empty>}
           {!d.data && <div className="empty">Loading…</div>}
           </div>

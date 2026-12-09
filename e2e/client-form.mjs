@@ -59,9 +59,9 @@ check('missing invoice no., TIN and vatable amount are refused', miss.status ===
 check('an unticked company check is refused', codes(await ana.post('/receipts', full({ seenTin: false }))).includes('seenTin'));
 check('Product or Service is required', codes(await ana.post('/receipts', full({ transactionType: '' }))).includes('transactionType'));
 check('zero VAT is a real answer', (await ana.post('/receipts', full({ invoiceNo: 'Z-' + stamp, vatableAmount: 1120, vatAmount: 0, vatType: 'non_vatable' }))).status === 201);
-const w1 = await ana.post('/receipts', full({ invoiceNo: 'W1-' + stamp, withheld: true }));
+const w1 = await ana.post('/receipts', full({ invoiceNo: 'W1-' + stamp, transactionType: 'service', withheld: true }));
 check('withholding needs a rate and an amount when "Yes"', w1.status === 400 && ['whtRate', 'whtAmount'].every((k) => codes(w1).includes(k)), JSON.stringify(codes(w1)));
-const w = await ana.post('/receipts', full({ invoiceNo: 'W2-' + stamp, withheld: true, whtRate: 2, whtAmount: 20 }));
+const w = await ana.post('/receipts', full({ invoiceNo: 'W2-' + stamp, transactionType: 'service', withheld: true, whtRate: 2, whtAmount: 20 }));
 check('withholding saved with rate and amount', w.status === 201 && w.data.receipt.form.whtRate === 2 && w.data.receipt.form.whtAmount === 20);
 const none = { birInvoice: false, receiptDate: DAY, payee: 'Form Test Corner ' + stamp, amount: 350 };
 const noneBad = await ana.post('/receipts', none);
@@ -77,9 +77,9 @@ const oth3 = await ana.post('/receipts', { ...noneOk, classification: 'meal_pers
 check('the "Other" words are dropped when another classification is chosen', oth3.status === 201 && oth3.data.receipt.form.classificationOther === null);
 const notCo = await ana.post('/receipts', full({ invoiceNo: 'NC-' + stamp, invoiceUnderCompany: false, seenCompany: false, seenTin: false, seenAddress: false }));
 check('an invoice not under the company skips the three ticks', notCo.status === 201 && notCo.data.receipt.form.invoiceUnderCompany === false && notCo.data.receipt.form.seenCompany === null, JSON.stringify(notCo.data?.error));
-const tax = await ana.post('/receipts', full({ invoiceNo: 'TX-' + stamp, withheld: true, whtRate: 2, whtAmount: 20 }));
+const tax = await ana.post('/receipts', full({ invoiceNo: 'TX-' + stamp, transactionType: 'service', withheld: true, whtRate: 2, whtAmount: 20 }));
 check('tax withheld still asks for the reason for spending, as the client form does', tax.status === 201 && tax.data.receipt.form.reasonForSpending !== null, JSON.stringify(tax.data?.error));
-const taxNoReason = await ana.post('/receipts', full({ invoiceNo: 'TR-' + stamp, withheld: true, whtRate: 2, whtAmount: 20, reasonForSpending: undefined, classification: undefined }));
+const taxNoReason = await ana.post('/receipts', full({ invoiceNo: 'TR-' + stamp, transactionType: 'service', withheld: true, whtRate: 2, whtAmount: 20, reasonForSpending: undefined, classification: undefined }));
 check('tax withheld without a reason for spending is refused', taxNoReason.status === 400 && ['reasonForSpending', 'classification'].every((k) => codes(taxNoReason).includes(k)), JSON.stringify(codes(taxNoReason)));
 const noTax = await ana.post('/receipts', full({ invoiceNo: 'NT-' + stamp, reasonForSpending: undefined, classification: undefined }));
 check('without tax withheld the reason for spending is required', noTax.status === 400 && codes(noTax).includes('reasonForSpending'));
@@ -160,7 +160,7 @@ const exp = await ana.req('GET', '/receipts/export?format=csv', undefined, { raw
 const text = await exp.text();
 check('the receipt export has the invoice, VAT and withholding columns', ['Invoice no.', 'Vendor TIN', 'VAT amount', 'Withholding amount', 'BIR invoice'].every((c) => text.includes(c)));
 check('the export holds no category column', !/Category/.test(text.split('\n')[0]));
-const svc = await ana.post('/receipts', full({ transactionType: 'service', invoiceNo: 'SVC-' + Date.now() })); // make our own, so the check does not depend on what earlier runs left behind
+const svc = await ana.post('/receipts', full({ transactionType: 'service', withheld: true, whtRate: 2, whtAmount: 20, invoiceNo: 'SVC-' + Date.now() })); // make our own, so the check does not depend on what earlier runs left behind
 check('a Service receipt can be created for the filter check', svc.status === 201, JSON.stringify(svc.data).slice(0, 160));
 const t = (await ana.get('/receipts?transactionType=service')).data;
 check('the list can be filtered by Product or Service', t.items.length > 0 && t.items.every((x) => x.transactionType === 'service'));
@@ -197,12 +197,12 @@ try {
   await ana.req('POST', '/receipts/' + ord.id + '/evidence', upload('ord' + stamp));
   const ordCur = (await ana.get('/receipts/' + ord.id)).data.receipt;
   check('Tax withheld No: an ordinary mismatch (VAT not 12%) still lets the receipt be submitted', (await ana.post('/receipts/' + ord.id + '/submit', { version: ordCur.version })).data?.receipt?.status === 'submitted');
-  const yes = (await ana.post('/receipts', full({ invoiceNo: 'S2c-' + stamp, vatableAmount: 1020, vatAmount: 100, withheld: true, whtRate: 2, whtAmount: 20.4 }))).data.receipt;
+  const yes = (await ana.post('/receipts', full({ invoiceNo: 'S2c-' + stamp, vatableAmount: 1020, vatAmount: 100, transactionType: 'service', withheld: true, whtRate: 2, whtAmount: 20.4 }))).data.receipt;
   await ana.req('POST', '/receipts/' + yes.id + '/evidence', upload('yes' + stamp));
   const yesCur = (await ana.get('/receipts/' + yes.id)).data.receipt;
   check('Tax withheld Yes: the same mismatch cannot be submitted', (await ana.post('/receipts/' + yes.id + '/submit', { version: yesCur.version })).data?.error?.code === 'VAT_MISMATCH');
   const impact = (await ana.get('/dashboard/tax-impact')).data;
-  check('the dashboard figures add up: potential loss is rate x VAT of the receipts answered No', impact?.totals?.potentialLoss > 0 && impact.scope === 'own', JSON.stringify(impact?.totals));
+  check('a product answered No is not counted as a potential loss', impact?.scope === 'own' && impact.totals.potentialLoss === 0 && impact.totals.answeredNo === 0, JSON.stringify(impact?.totals));
   await admin.put('/app-settings', { ...s0.settings, evidenceMaxFiles: 1 });
   const two = (await ana.post('/receipts', full({ invoiceNo: 'S3-' + stamp }))).data.receipt;
   await ana.req('POST', '/receipts/' + two.id + '/evidence', upload('one' + stamp));

@@ -1,17 +1,27 @@
+import { deductionsText } from '@reimsys/shared';
 import { config } from '../config.js';
 import { notify, receiptUrl } from './notify.js';
 
-export interface PaidLine { id: number; refNo: string; payee: string; amount: number; paid: number }
+/** amount: the invoice gross. due: what was to be paid, after `deducted`. */
+export interface PaidLine { id: number; refNo: string; payee: string; amount: number; due: number; deducted: { tax: number; discount: number }; paid: number }
 
 const php = (n: number) => 'PHP ' + n.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const longDate = (iso: string) => new Date(iso + 'T00:00:00Z').toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 
-/** Values for the "paid" email: one line per receipt, and a note on any receipt that was paid less than its amount. */
+/** Says why a receipt was paid less than it shows: what was taken off the gross amount, and any shortfall on top of that. */
+function note(l: PaidLine) {
+  const off = deductionsText(l.deducted, php);
+  const short = Math.round(l.paid * 100) < Math.round(l.due * 100);
+  if (off) return ` (receipt ${php(l.amount)} less ${off}${short ? `, so ${php(l.due)} was due` : ''})`;
+  return short ? ` (receipt ${php(l.amount)})` : '';
+}
+
+/** Values for the "paid" email: one line per receipt, and a note on any receipt that was paid less than its gross amount. */
 export function paidEmailData(p: { paymentNo: string; method: string; paidOn: string; actorName: string }, lines: PaidLine[]): Record<string, string> {
   const total = lines.reduce((s, l) => s + Math.round(l.paid * 100), 0) / 100;
   return {
     paymentNo: p.paymentNo, method: p.method, paidOn: longDate(p.paidOn), actorName: p.actorName, amount: php(total),
-    receiptList: lines.map((l) => `• ${l.refNo} · ${l.payee} · ${php(l.paid)}${Math.round(l.paid * 100) < Math.round(l.amount * 100) ? ` (receipt ${php(l.amount)})` : ''}`).join('\n'),
+    receiptList: lines.map((l) => `• ${l.refNo} · ${l.payee} · ${php(l.paid)}${note(l)}`).join('\n'),
   };
 }
 

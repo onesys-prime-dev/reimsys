@@ -103,10 +103,10 @@ describe('validation', () => {
   });
 
   it('asks for the withholding numbers only when tax was withheld', () => {
-    expect(field({ ...base, withheld: 'yes' })).toEqual(expect.arrayContaining(['whtRate', 'whtAmount']));
-    expect(field({ ...base, withheld: 'yes', whtRate: '1', whtAmount: '10' })).toEqual([]);
+    expect(field({ ...base, transactionType: 'service', withheld: 'yes' })).toEqual(expect.arrayContaining(['whtRate', 'whtAmount']));
+    expect(field({ ...base, transactionType: 'service', withheld: 'yes', whtRate: '1', whtAmount: '10' })).toEqual([]);
     // The reason for spending is still asked after the withholding step.
-    expect(field({ ...base, withheld: 'yes', whtRate: '1', whtAmount: '10', reasonForSpending: undefined, classification: undefined })).toEqual(expect.arrayContaining(['reasonForSpending', 'classification']));
+    expect(field({ ...base, transactionType: 'service', withheld: 'yes', whtRate: '1', whtAmount: '10', reasonForSpending: undefined, classification: undefined })).toEqual(expect.arrayContaining(['reasonForSpending', 'classification']));
     // ...and the ticks only matter when the invoice is under the company
     expect(field({ ...base, seenTin: false })).toContain('seenTin');
     expect(field({ ...base, invoiceUnderCompany: 'no', seenTin: false, seenCompany: false, seenAddress: false })).toEqual([]);
@@ -128,7 +128,7 @@ describe('validation', () => {
     // Not under the company: the three ticks are not asked and are dropped.
     expect(cleanFormData(receiptInputSchema.parse({ ...base, invoiceUnderCompany: 'no', seenCompany: false, seenTin: false, seenAddress: false }))).toMatchObject({ invoiceUnderCompany: false, seenCompany: null });
     // Tax withheld still asks why the money was spent, so the reason is kept.
-    expect(cleanFormData(receiptInputSchema.parse({ ...base, withheld: 'yes', whtRate: '2', whtAmount: '20' }))).toMatchObject({ withheld: true, reasonForSpending: base.reasonForSpending });
+    expect(cleanFormData(receiptInputSchema.parse({ ...base, transactionType: 'service', withheld: 'yes', whtRate: '2', whtAmount: '20' }))).toMatchObject({ withheld: true, reasonForSpending: base.reasonForSpending });
   });
 
   it('warns, but does not block, when the numbers do not add up', () => {
@@ -152,7 +152,7 @@ describe('validation', () => {
     expect(receiptWarnings(okVat, rules)).toEqual([]);
     expect(receiptWarnings(okVat).length).toBeGreaterThan(0); // 12% is the default, so 100 on 1,000 is flagged
     expect(receiptWarnings({ ...okVat, vatAmount: 100.5 }, { ...rules, tolerance: 1 })).toEqual([]);
-    expect(cleanFormData(receiptInputSchema.parse({ ...base, withheld: 'yes', whtRate: '2', whtAmount: '20' }), rules)).toMatchObject({ withheld: false, whtRate: null });
+    expect(cleanFormData(receiptInputSchema.parse({ ...base, transactionType: 'service', withheld: 'yes', whtRate: '2', whtAmount: '20' }), rules)).toMatchObject({ withheld: false, whtRate: null });
   });
 
   it('refuses nonsense settings', () => {

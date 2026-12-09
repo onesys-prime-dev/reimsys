@@ -58,7 +58,7 @@ for (const owner of owners) {
     const f = new FormData();
     f.append('method', pick(['Bank transfer', 'GCash', 'Cash'], s));
     f.append('paidOn', day(s % 5));
-    f.append('lines', JSON.stringify(batch.map((r) => ({ receiptId: r.id, version: r.version, amount: r.amount, shortReason: null }))));
+    f.append('lines', JSON.stringify(batch.map((r) => ({ receiptId: r.id, version: r.version, amount: r.toPay, shortReason: null }))));
     f.append('proof', new Blob([Buffer.concat([PNG, Buffer.from('proof' + Math.random())])], { type: 'image/png' }), 'proof.png');
     const res = await fetch(`${B}/payments`, { method: 'POST', headers: H(U.rica, false), body: f });
     if (res.ok) payments++; else console.log('payment failed', res.status, JSON.stringify(await res.json().catch(() => null)).slice(0, 160));

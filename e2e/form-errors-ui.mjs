@@ -50,7 +50,7 @@ for (const [label, size] of [['computer', { width: 1280, height: 900 }], ['phone
   await p.getByLabel(/Invoice gross amount/).fill('-5');
   await next(p); await audit(p, 'invoice details (short TIN, negative amount)');
   await p.getByLabel('Invoice no.').fill('E-' + Date.now()); await p.getByLabel('Vendor complete name').fill('Errors Co'); await p.getByLabel('Vendor complete address').fill('Cebu');
-  await p.getByLabel('Vendor Tax ID No. (TIN)').fill('12345678900000'); await p.getByLabel(/Invoice gross amount/).fill('1120'); await radio(p, 'Product');
+  await p.getByLabel('Vendor Tax ID No. (TIN)').fill('12345678900000'); await p.getByLabel(/Invoice gross amount/).fill('1120'); await radio(p, 'Service');
   await next(p);
   await next(p); await audit(p, 'VAT details (empty)');
   await radio(p, 'Vatable'); await p.getByLabel(/^Vatable amount/).fill('900'); await p.getByLabel(/^VAT amount/).fill('108'); await p.getByLabel(/^VAT-exempt amount/).fill('0'); await p.getByLabel(/^Discount/).fill('0');

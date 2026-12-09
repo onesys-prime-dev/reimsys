@@ -6,9 +6,9 @@ import { Empty, Icon } from '../ui';
 
 interface Data {
   report: { id: number; format: string; status: string; from: string; to: string; person: string | null; category: string | null; batch: string | null; payment: 'all' | 'paid' | 'unpaid'; createdAt: string; requestedBy: string };
-  rows: { docNo: string; refNo: string; date: string; invoiceNo: string; payee: string; category: string; vatType: string; vat: number; wht: number; encoder: string; approvedAt: string; amount: number; paid: boolean; paidAmount: number; paidOn: string; method: string }[];
+  rows: { docNo: string; refNo: string; date: string; invoiceNo: string; payee: string; category: string; vatType: string; vat: number; wht: number; encoder: string; approvedAt: string; amount: number; paid: boolean; paidAmount: number; paidOn: string; method: string; net?: number }[];
   total: number;
-  totals: { gross: number; vatable: number; vat: number; wht: number; paid: number; unpaid: number };
+  totals: { gross: number; vatable: number; vat: number; wht: number; paid: number; unpaid: number; net?: number };
   byCategory: { category: string; count: number; total: number }[];
   byPerson: { person: string; count: number; total: number }[];
 }
@@ -36,7 +36,8 @@ export function ReportViewPage() {
       </div>
 
       <div className="tiles">
-        <div className="tile alert"><small>Approved total</small><b>{money(total)}</b></div>
+        <div className="tile alert"><small>Approved total (gross)</small><b>{money(total)}</b></div>
+        {totals.net !== undefined && <div className="tile"><small>Net total</small><b>{money(totals.net)}</b></div>}
         <div className="tile"><small>Paid</small><b>{money(totals.paid)}</b></div>
         <div className="tile"><small>Not yet paid</small><b>{money(totals.unpaid)}</b></div>
         <div className="tile"><small>Records</small><b>{rows.length}</b></div>
@@ -78,7 +79,7 @@ export function ReportViewPage() {
             <thead>
               <tr>
                 <th style={{ textAlign: 'left' }}>Document</th><th style={{ textAlign: 'left' }}>Date</th>
-                <th style={{ textAlign: 'left' }}>Invoice no.</th><th style={{ textAlign: 'left' }}>Vendor</th><th style={{ textAlign: 'left' }}>Type</th><th style={{ textAlign: 'right' }}>VAT</th><th style={{ textAlign: 'right' }}>Tax withheld</th><th style={{ textAlign: 'right' }}>Paid</th><th style={{ textAlign: 'right' }}>Gross</th>
+                <th style={{ textAlign: 'left' }}>Invoice no.</th><th style={{ textAlign: 'left' }}>Vendor</th><th style={{ textAlign: 'left' }}>Type</th><th style={{ textAlign: 'right' }}>VAT</th><th style={{ textAlign: 'right' }}>Tax withheld</th><th style={{ textAlign: 'right' }}>Paid</th>{totals.net !== undefined && <th style={{ textAlign: 'right' }}>Net</th>}<th style={{ textAlign: 'right' }}>Gross</th>
               </tr>
             </thead>
             <tbody>
@@ -92,12 +93,13 @@ export function ReportViewPage() {
                   <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{money(x.vat)}</td>
                   <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{money(x.wht)}</td>
                   <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{x.paid ? <>{money(x.paidAmount)}<br /><small className="muted">{fmtDate(x.paidOn)} · {x.method}</small></> : <span className="muted">Not yet</span>}</td>
+                  {totals.net !== undefined && <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{money(x.net ?? x.amount)}</td>}
                   <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>{money(x.amount)}</td>
                 </tr>
               ))}
-              {!rows.length && <tr><td colSpan={9}><Empty title="No approved records in this range" /></td></tr>}
+              {!rows.length && <tr><td colSpan={10}><Empty title="No approved records in this range" /></td></tr>}
             </tbody>
-            {rows.length > 0 && <tfoot><tr><td colSpan={5} style={{ textAlign: 'right', fontWeight: 600 }}>Total</td><td style={{ textAlign: 'right', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{money(totals.vat)}</td><td style={{ textAlign: 'right', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{money(totals.wht)}</td><td style={{ textAlign: 'right', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{money(totals.paid)}</td><td style={{ textAlign: 'right', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{money(total)}</td></tr></tfoot>}
+            {rows.length > 0 && <tfoot><tr><td colSpan={5} style={{ textAlign: 'right', fontWeight: 600 }}>Total</td><td style={{ textAlign: 'right', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{money(totals.vat)}</td><td style={{ textAlign: 'right', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{money(totals.wht)}</td><td style={{ textAlign: 'right', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{money(totals.paid)}</td>{totals.net !== undefined && <td style={{ textAlign: 'right', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{money(totals.net)}</td>}<td style={{ textAlign: 'right', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{money(total)}</td></tr></tfoot>}
           </table>
         </div>
       </section>

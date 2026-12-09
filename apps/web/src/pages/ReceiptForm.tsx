@@ -4,7 +4,7 @@ import { DraftList } from '../components/DraftList';
 import { FieldGuide } from '../components/FieldGuide';
 import { TinInput } from '../components/TinInput';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { FIX_STEPS, issueLabel, resolveFixStep, type FixStep, CLASSIFICATIONS, CLASSIFICATION_LABEL, classificationText, DEFAULT_COMPANY, DEFAULT_SETTINGS, TRANSACTION_LABEL, VAT_LABEL, makeReceiptSchema, peso, receiptProblems, receiptWarnings, taxImpact, vatChecks, type FormCheck, type AppSettings, type Company } from '@reimsys/shared';
+import { FIX_STEPS, issueLabel, resolveFixStep, type FixStep, CLASSIFICATIONS, CLASSIFICATION_LABEL, classificationText, DEFAULT_COMPANY, DEFAULT_SETTINGS, TRANSACTION_LABEL, VAT_LABEL, makeReceiptSchema, withholdingForType, withholdingMismatch, peso, receiptProblems, netAmount, receiptWarnings, taxImpact, vatChecks, type FormCheck, type AppSettings, type Company } from '@reimsys/shared';
 import { useAuth } from '../auth';
 import { ApiError, api, errMsg, fmtDate, fmtDateTime, localToday } from '../api';
 import type { MyBatch, ReceiptDetail } from '../types';
@@ -32,7 +32,7 @@ interface FormState {
   underCo: '' | 'yes' | 'no';
   seenCompany: boolean; seenTin: boolean; seenAddress: boolean;
   spendReason: string; classification: '' | (typeof CLASSIFICATIONS)[number]; classificationOther: string;
-  date: string; invoiceNo: string; payee: string; vendorAddress: string; vendorTin: string; amount: string; type: '' | 'product' | 'service';
+  date: string; invoiceNo: string; payee: string; vendorAddress: string; vendorTin: string; amount: string; type: '' | 'product' | 'service' | 'rental';
   vatType: '' | 'vatable' | 'non_vatable'; vatable: string; vat: string; vatExempt: string; discount: string;
   withheld: '' | 'yes' | 'no'; whtRate: string; whtAmount: string;
   description: string;
@@ -107,7 +107,21 @@ function Tick({ checked, onChange, label, value, error }: { checked: boolean; on
   );
 }
 
+/**
+ * Moving to another form (from editing a receipt to "New receipt", say) starts it afresh: the router would otherwise keep the answers on screen and
+ * save them as a new unfinished form. The one exception, signalled once by `onCarryOn`: a new form whose receipt was made but not finished goes on
+ * as that receipt's edit page, photos still waiting included.
+ */
 export function ReceiptFormPage() {
+  const { id } = useParams();
+  const carryOn = useRef(false);
+  const [form, setForm] = useState({ id, n: 0 });
+  if (form.id !== id) setForm({ id, n: carryOn.current ? form.n : form.n + 1 });
+  useEffect(() => { carryOn.current = false; }, [form]);
+  return <ReceiptForm key={form.n} onCarryOn={() => { carryOn.current = true; }} />;
+}
+
+function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
   const id = useParams().id ? Number(useParams().id) : null;
   const nav = useNavigate();
   const qc = useQueryClient();
@@ -138,6 +152,12 @@ export function ReceiptFormPage() {
   const [empty] = useState(emptyForm);
   const [f, setF] = useState<FormState>(empty);
   const [stepIx, setStepIx] = useState(0);
+  /** The steps this form has been through, so they can be tapped again. Emptied when another form takes its place. */
+  const [seen, setSeen] = useState<ReadonlySet<StepId>>(() => new Set());
+  useEffect(() => {
+    // On a narrow screen the bar scrolls sideways: keep the current step in view.
+    document.querySelector('.steps li.on')?.scrollIntoView({ inline: 'center', block: 'nearest' });
+  }, [stepIx]);
   const [done, setDone] = useState(false);
   const jumped = useRef(false);
   const [queued, setQueued] = useState<File[]>([]);
@@ -211,7 +231,7 @@ export function ReceiptFormPage() {
   useEffect(() => {
     if (id !== null) return;
     if (!draftParam) {
-      if (shown.current !== null || draftTrouble) { shown.current = null; setDraftTrouble(null); sync.adopt(null, empty, 0); setF(empty); setStepIx(0); setErrors({}); setRestoredAt(null); setReady(true); }
+      if (shown.current !== null || draftTrouble) { shown.current = null; setDraftTrouble(null); sync.adopt(null, empty, 0); setF(empty); setStepIx(0); setSeen(new Set()); setErrors({}); setRestoredAt(null); setReady(true); void qc.invalidateQueries({ queryKey: ['form-drafts'] }); }
       return;
     }
     if (shown.current === draftParam) return;
@@ -220,7 +240,7 @@ export function ReceiptFormPage() {
     setDraftTrouble(null);
     api<{ draft: DraftFull }>(`/form-drafts/${draftParam}`).then((d) => {
       const s = { ...empty, ...d.draft.data };
-      setF(s); setStepIx(d.draft.step); sync.adopt(d.draft.id, s, d.draft.step); setRestoredAt(Date.parse(d.draft.updatedAt)); setReady(true);
+      setF(s); setStepIx(d.draft.step); setSeen(new Set()); sync.adopt(d.draft.id, s, d.draft.step); setRestoredAt(Date.parse(d.draft.updatedAt)); setReady(true);
     }).catch((err) => {
       if (!isGone(err)) { shown.current = null; setDraftTrouble(err); return; }
       toast('That unfinished form was not found. It may have been finished or discarded.', 'bad');
@@ -235,7 +255,7 @@ export function ReceiptFormPage() {
   }, [sync.draftId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const startOver = async () => {
-    await sync.discard(); shown.current = null; setRestoredAt(null); setStepIx(0); setErrors({});
+    await sync.discard(); shown.current = null; setRestoredAt(null); setStepIx(0); setSeen(new Set()); setErrors({});
     setF(untouched);
     if (id === null) setParams({}, { replace: true });
     qc.invalidateQueries({ queryKey: ['form-drafts'] });
@@ -258,6 +278,20 @@ export function ReceiptFormPage() {
     if (errKeys.length) setErrors((e) => { const n = { ...e }; errKeys.forEach((x) => delete n[x]); return n; });
   };
 
+  /**
+   * Choosing the Business transaction pre-sets "Tax withheld?" (product: No, service or rental: Yes). An answer the person gave that does not
+   * match is left alone and shown as a problem: it is never overwritten.
+   */
+  const pickType = (v: FormState['type']) => {
+    setF((p) => {
+      const was = p.withheld === '' ? null : p.withheld === 'yes';
+      const wanted = withholdingForType(v);
+      const follow = rules.askWithholding && wanted !== null && (was === null || was === withholdingForType(p.type));
+      return { ...p, type: v, ...(follow ? { withheld: wanted ? 'yes' : 'no' } : {}) } as FormState;
+    });
+    setErrors((e) => { const n = { ...e }; delete n.transactionType; delete n.withheld; return n; });
+  };
+
   // The steps follow the client's form, and skip whatever the answers make unnecessary.
   const steps = useMemo<StepId[]>(() => {
     // The client's form asks for the reimbursement code first, on its own page.
@@ -272,6 +306,12 @@ export function ReceiptFormPage() {
     return s;
   }, [encodes, f.bir, f.underCo, f.withheld, rules.askWithholding]);
   const step = steps[Math.min(stepIx, steps.length - 1)]!;
+  // Everything up to the current step has been through (a restored form starts part of the way in).
+  useEffect(() => {
+    setSeen((had) => { const here = steps.slice(0, stepIx + 1); return here.every((x) => had.has(x)) ? had : new Set([...had, ...here]); });
+  }, [stepIx, steps]);
+  /** Earlier steps can always be tapped. A later one only when it and all before it were seen, so a question added by a changed answer is not jumped over. An edited receipt can open any step. */
+  const canTap = (i: number) => id !== null || i <= stepIx || steps.slice(0, i + 1).every((x) => seen.has(x));
 
   // "Fix" in the returned-receipt box opens the form on the step to fix. Done once, after the saved answers are in (the steps depend on them).
   useEffect(() => {
@@ -292,7 +332,7 @@ export function ReceiptFormPage() {
     if (amount === null) return null;
     return {
       birInvoice: f.bir === '' ? null : f.bir === 'yes', amount, vendorTin: f.vendorTin, vatType: f.vatType || null, vatableAmount: n(f.vatable), vatAmount: n(f.vat), vatExemptAmount: n(f.vatExempt) ?? 0,
-      withheld: f.withheld === '' ? null : f.withheld === 'yes',
+      withheld: f.withheld === '' ? null : f.withheld === 'yes', transactionType: f.type || null,
       // A rate typed earlier under "Yes" is not kept when the answer is No, so the estimate must not use it either.
       whtRate: f.withheld === 'yes' ? n(f.whtRate) : null, whtAmount: f.withheld === 'yes' ? n(f.whtAmount) : null,
     };
@@ -301,6 +341,24 @@ export function ReceiptFormPage() {
   /** The VAT checks, each with its level. They are shown right under the field they are about. */
   const checks = useMemo<FormCheck[]>(() => (figures ? vatChecks(figures, rules) : []), [figures, rules]);
   const impact = useMemo(() => (figures ? taxImpact(figures, rules) : null), [figures, rules]);
+  /** The gross amount less the tax withheld and the discount, with what was taken off. Only an invoice has either. */
+  const net = useMemo(() => {
+    // Until "Tax withheld?" is answered the net amount is not known, so none is shown.
+    if (f.bir !== 'yes' || !figures || (rules.askWithholding && f.withheld === '')) return null;
+    const discount = Number(f.discount) || 0;
+    const withheld = rules.askWithholding && f.withheld === 'yes';
+    const wht = withheld && f.whtAmount.trim() !== '' ? Number(f.whtAmount) : null;
+    const value = netAmount({ amount: figures.amount, discountAmount: discount, withheld, whtAmount: wht });
+    return value === null || !(value >= 0) ? null : { value, discount, wht: wht ?? 0, gross: figures.amount };
+  }, [f, figures, rules]);
+  const netBox = net && (
+    <div className="full netbox" data-testid="net-amount">
+      <span>Net amount</span><b>{peso(net.value)}</b>
+      <small>Gross {peso(net.gross)} less tax withheld {peso(net.wht)} and discount {peso(net.discount)}</small>
+      {/* Paying the net only comes out right when the answers say what really happened at the counter. */}
+      <small>This is what is reimbursed, so it should be what you paid the vendor.{net.wht > 0 ? ` If you paid the full ${peso(net.gross - net.discount)}, check the tax withheld amount.` : ''}</small>
+    </div>
+  );
   /** Red problems that stop the form being submitted, wherever the person is in the form. */
   const submitBlockers = checks.filter((c) => c.level !== 'warn');
   const notes = (field: string) => checks.filter((c) => c.field === field).map((c) => (
@@ -324,11 +382,13 @@ export function ReceiptFormPage() {
     // Tax withheld = Yes is strict: amounts on this page that do not match stop the person here.
     const stop = checks.some((c) => c.level === 'error' && STEP_FIELDS[step].includes(c.field));
     if (stop) { window.setTimeout(() => document.querySelector('.note.bad')?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 0); return; }
-    if (Object.keys(mine).length) { window.setTimeout(() => document.querySelector('.err')?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 0); return; }
+    if (Object.keys(mine).length) { window.setTimeout(() => document.querySelector('.err, [data-testid=wht-rule-bad]')?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 0); return; }
     setStepIx((i) => Math.min(i + 1, steps.length - 1));
     toTop();
   }
   const back = () => { setStepIx((i) => Math.max(0, i - 1)); toTop(); };
+  /** Tapping a step in the bar. Nothing is skipped for good: sending the receipt checks every step again and returns to the first one with a problem. */
+  const goTo = (i: number) => { if (i !== stepIx) { setStepIx(i); toTop(); } };
 
   function addFiles(list: FileList | File[]) {
     const incoming = Array.from(list);
@@ -364,6 +424,8 @@ export function ReceiptFormPage() {
     return { code, openedOn, opens: !code, blocked: encodes && !free && !!f.date && !!openedOn && f.date < openedOn };
   };
   const place = placeNow(myBatch.data);
+  /** "Tax withheld?" does not match the Business transaction. Shown at once, and it stops the person going on (the same rule is in the form's checks). */
+  const ruleMismatch = rules.askWithholding && f.bir === 'yes' ? withholdingMismatch(f.type, f.withheld === '' ? null : f.withheld === 'yes') : '';
 
   async function save(andSubmit: boolean, openConfirmed = false) {
     const { parsed, errs } = validate();
@@ -458,6 +520,7 @@ export function ReceiptFormPage() {
         leftover.current = sync.draftId;
         void sync.discard();
         qc.invalidateQueries({ queryKey: ['form-drafts'] });
+        onCarryOn();
         nav(`/receipts/${made}/edit`, { replace: true });
       }
     } finally {
@@ -491,9 +554,13 @@ export function ReceiptFormPage() {
         <div className="callout warn"><Icon name="undo" /><div><b>Returned for correction</b>{rec.returnIssues.filter((c) => c !== 'other').length > 0 && <span style={{ display: 'block' }}>{rec.returnIssues.filter((c) => c !== 'other').map(issueLabel).join(' · ')}</span>}{rec.lastNote && <span style={{ display: 'block' }}>{rec.lastNote}</span>}</div></div>
       )}
 
-      <ol className="steps" aria-label="Progress">
+      <ol className={`steps${steps.length > 6 ? ' many' : ''}`} aria-label="Progress">
         {steps.map((s, i) => (
-          <li key={s} className={i === stepIx ? 'on' : i < stepIx ? 'done' : ''} aria-current={i === stepIx ? 'step' : undefined}><span>{i < stepIx ? '✓' : i + 1}</span><em>{STEP_SHORT[s] ?? STEP_TITLE[s]}</em></li>
+          <li key={s} className={i === stepIx ? 'on' : i < stepIx ? 'done' : ''}>
+            <button type="button" className="stepbtn" disabled={busy || !canTap(i)} aria-current={i === stepIx ? 'step' : undefined} aria-label={`Step ${i + 1} of ${steps.length}: ${STEP_TITLE[s]}`} title={STEP_TITLE[s]} onClick={() => goTo(i)}>
+              <span>{i + 1}</span><em>{STEP_SHORT[s] ?? STEP_TITLE[s]}</em>
+            </button>
+          </li>
         ))}
       </ol>
 
@@ -502,7 +569,7 @@ export function ReceiptFormPage() {
           <h2 className="steph">{STEP_TITLE[step]}</h2>
 
           {step === 'code' && (
-            <div className="form">
+            <div className="form align">
               {/* The reimbursement code of the client's form is the batch here. */}
               <div className="full" data-testid="batch-question">
                 <div className="q">Reimbursement code (batch)</div>
@@ -529,7 +596,7 @@ export function ReceiptFormPage() {
           )}
 
           {step === 'bir' && (
-            <div className="form">
+            <div className="form align">
               <div className="full">
                 <div className="q">With BIR-registered invoice? <i>*</i><FieldGuide field="birInvoice" /></div>
                 <Choice name="BIR-registered invoice" value={f.bir} onChange={(v) => set('bir', v, 'birInvoice')} options={[{ value: 'yes', label: 'Yes', sub: 'Either of the sample invoices, as allowed' }, ...(rules.allowNoBir ? [{ value: 'no' as const, label: 'No', sub: 'Only the date, vendor, address and amount are needed' }] : [])]} />
@@ -539,7 +606,7 @@ export function ReceiptFormPage() {
           )}
 
           {step === 'underco' && (
-            <div className="form">
+            <div className="form align">
               <div className="full">
                 <div className="q">With BIR-registered invoice under <b>{co.name}</b>? <i>*</i></div>
                 <Choice name="Invoice under the company" value={f.underCo} onChange={(v) => set('underCo', v, 'invoiceUnderCompany')} options={[{ value: 'yes', label: 'Yes', sub: 'Allowed by BIR only. You will confirm the name, TIN and address on it' }, { value: 'no', label: 'No' }]} />
@@ -549,7 +616,7 @@ export function ReceiptFormPage() {
           )}
 
           {step === 'company' && (
-            <div className="form">
+            <div className="form align">
               <p className="full muted" style={{ margin: 0 }}>Look at the invoice. Tick each one only if it can be seen <b>completely</b>.</p>
               <div className="full"><Tick label={`Check if ${co.name} can be seen COMPLETELY in the invoice`} value={`Company name: ${co.name}`} checked={f.seenCompany} onChange={(v) => set('seenCompany', v, 'seenCompany')} error={e.seenCompany} /></div>
               <div className="full"><Tick label={`Check if TIN ${co.tin} can be seen COMPLETELY in the invoice`} value={`Tax ID No. (TIN): ${co.tin}`} checked={f.seenTin} onChange={(v) => set('seenTin', v, 'seenTin')} error={e.seenTin} /></div>
@@ -558,7 +625,7 @@ export function ReceiptFormPage() {
           )}
 
           {step === 'invoice' && (
-            <div className="form">
+            <div className="form align">
               <Field required label={required ? 'Invoice date' : 'Date'} error={e.receiptDate} guide={required ? <FieldGuide field="invoiceDate" /> : undefined}>
                 <input type="date" value={f.date} max={localToday()} onChange={(ev) => set('date', ev.target.value, 'receiptDate')} />
                 {place.blocked && <span className="note warn" role="status" data-testid="date-blocked"><b>Needs an admin</b> {place.code ? `Dated before batch ${place.code} was opened (${fmtDate(place.openedOn!)}).` : 'A batch opened today takes receipts from today only.'} Save it, then ask for it to be accepted, with your reason.</span>}
@@ -570,14 +637,14 @@ export function ReceiptFormPage() {
               <Field required label={required ? 'Invoice gross amount, without any deduction (PHP)' : 'Amount paid to vendor (PHP)'} error={e.amount} guide={required ? <FieldGuide field="grossAmount" /> : undefined}><input type="number" step="0.01" min="0" inputMode="decimal" value={f.amount} onChange={(ev) => set('amount', ev.target.value, 'amount')} placeholder="0.00" /></Field>
               {required && <div className="full">
                 <div className="q">Business transaction? <i>*</i></div>
-                <Choice name="Business transaction" value={f.type} onChange={(v) => set('type', v, 'transactionType')} options={[{ value: 'product', label: 'Product' }, { value: 'service', label: 'Service' }]} />
+                <Choice name="Business transaction" value={f.type} onChange={(v) => pickType(v)} options={[{ value: 'product', label: 'Product' }, { value: 'service', label: 'Service' }, { value: 'rental', label: 'Rental' }]} />
                 {e.transactionType && <span className="err">{e.transactionType}</span>}
               </div>}
             </div>
           )}
 
           {step === 'vat' && (
-            <div className="form">
+            <div className="form align">
               <div className="full">
                 <div className="q">Vatable or non-vatable? <i>*</i></div>
                 <Choice name="VAT type" value={f.vatType} onChange={(v) => set('vatType', v, 'vatType')} options={[{ value: 'vatable', label: 'Vatable', sub: '"VAT" can be seen in the letterhead of the invoice' }, { value: 'non_vatable', label: 'Non-vatable', sub: '"NON-VAT" appeared in the letterhead of the invoice' }]} />
@@ -590,34 +657,44 @@ export function ReceiptFormPage() {
               {rules.askWithholding && <div className="full">
                 <div className="q">Tax withheld? <i>*</i><FieldGuide field="taxWithheld" /></div>
                 <Choice name="Tax withheld" value={f.withheld} onChange={(v) => set('withheld', v, 'withheld')} options={[{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }]} />
-                {e.withheld && <span className="err">{e.withheld}</span>}
-                {impact?.computable && impact.difference > 0 && f.withheld !== '' && (
-                  <div className={`callout ${f.withheld === 'no' ? 'warn' : 'ok'}`} style={{ marginTop: 10, marginBottom: 0 }} role="status" data-testid="tax-impact">
+                {f.type && ruleMismatch ? (
+                  <div className="callout bad" role="alert" data-testid="wht-rule-bad" style={{ marginTop: 10, marginBottom: 0 }}>
+                    <Icon name="info" />
+                    <div><b>{`Tax withheld must be ${withholdingForType(f.type) ? 'Yes' : 'No'}`}</b><span>{`The business transaction is ${TRANSACTION_LABEL[f.type]}. If that is not right, go back and change the business transaction.`}</span></div>
+                  </div>
+                ) : e.withheld ? <span className="err">{e.withheld}</span> : f.type ? (
+                  <div className="callout" data-testid="wht-rule-hint" role="status" style={{ marginTop: 10, marginBottom: 0, background: 'var(--accent-soft)' }}>
+                    <Icon name="info" />
+                    <div><b>{`Tax withheld is ${withholdingForType(f.type) ? 'Yes' : 'No'}`}</b><span>{`The business transaction is ${TRANSACTION_LABEL[f.type]}.`}</span></div>
+                  </div>
+                ) : null}
+                {impact?.computable && impact.potentialLoss > 0 && f.withheld === 'no' && (
+                  <div className="callout warn" style={{ marginTop: 10, marginBottom: 0 }} role="status" data-testid="tax-impact">
                     <Icon name="info" />
                     <div>
-                      <b>{f.withheld === 'no' ? `Potential loss: ${peso(impact.potentialLoss)}` : `Potential savings: ${peso(impact.potentialSavings)}`}</b>
+                      <b>{`Potential loss: ${peso(impact.potentialLoss)}`}</b>
                       <span>
-                        {f.withheld === 'no'
-                          ? `Answering No means the tax is worked out on the gross amount (${peso(impact.gross)} × ${impact.rate}% = ${peso(impact.ifNo)}) instead of the net amount (${peso(impact.net)} × ${impact.rate}% = ${peso(impact.ifYes)}). Answering Yes could save ${peso(impact.difference)}.`
-                          : `Answering Yes works the tax out on the net amount (${peso(impact.net)} × ${impact.rate}% = ${peso(impact.ifYes)}) instead of the gross amount (${peso(impact.gross)} × ${impact.rate}% = ${peso(impact.ifNo)}). That is ${peso(impact.difference)} less than answering No.`}
+                        {`Answering No means the tax is worked out on the gross amount (${peso(impact.gross)} × ${impact.rate}% = ${peso(impact.ifNo)}) instead of the amount without VAT (${peso(impact.net)} × ${impact.rate}% = ${peso(impact.ifYes)}). The difference is ${peso(impact.difference)}.`}
                         {' '}These are potential figures, not verified. {impact.rateSource === 'default' ? `The usual rate of ${impact.rate}% is used because none was entered.` : `The rate you entered (${impact.rate}%) is used.`}
                       </span>
                     </div>
                   </div>
                 )}
               </div>}
+              {!(rules.askWithholding && f.withheld === 'yes') && netBox}
             </div>
           )}
 
           {step === 'wht' && (
-            <div className="form">
+            <div className="form align">
               <Field required label='Withholding tax rate - indicate number "0" if none, or the whole number without % if there is withholding tax' error={e.whtRate} guide={<FieldGuide field="whtRate" />}><input type="number" step="0.01" min="0" max="100" inputMode="decimal" value={f.whtRate} onChange={(ev) => set('whtRate', ev.target.value, 'whtRate')} placeholder="e.g. 1" /></Field>
               <Field required label='Withholding tax amount - indicate number "0" if none (PHP)' error={e.whtAmount} guide={<FieldGuide field="whtAmount" />}><input type="number" step="0.01" min="0" inputMode="decimal" value={f.whtAmount} onChange={(ev) => set('whtAmount', ev.target.value, 'whtAmount')} placeholder="0.00" />{notes('whtAmount')}</Field>
+              {netBox}
             </div>
           )}
 
           {step === 'spend' && (
-            <div className="form">
+            <div className="form align">
               <Field required label="Specific reason for spending" className="full" error={e.reasonForSpending}>
                 <input type="text" value={f.spendReason} maxLength={300} onChange={(ev) => set('spendReason', ev.target.value, 'reasonForSpending')} autoFocus />
               </Field>
@@ -641,7 +718,7 @@ export function ReceiptFormPage() {
           )}
 
           {step === 'evidence' && (
-            <div className="form">
+            <div className="form align">
               <div className="full">
                 <div style={{ fontWeight: 600, fontSize: '.84rem', marginBottom: 6 }}>Evidence <i className="req" aria-hidden="true">*</i> <span className="hint muted" style={{ fontWeight: 400 }}>{total} of {MAX_FILES}</span></div>
                 <div className={`drop ${over ? 'over' : ''}`} onDragOver={(ev) => { ev.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={onDrop}>
@@ -687,8 +764,9 @@ export function ReceiptFormPage() {
                   {f.bir === 'yes' && inv('VAT', `${f.vatType ? VAT_LABEL[f.vatType] : '-'} · vatable ${money(f.vatable)} · VAT ${money(f.vat)} · VAT-exempt ${money(f.vatExempt)} · discount ${money(f.discount)}`)}
                   {inv('Where to charge', (charges.data?.locations ?? []).find((c) => String(c.id) === f.chargeLocationId)?.name ?? rec?.form.chargeLocation?.name ?? '-')}
                   {encodes && inv('Reimbursement code (batch)', place.blocked ? (place.code ? `${place.code}, only if an admin accepts it` : 'Needs an admin to accept it') : place.code ?? 'New batch, opened when you submit')}
-                  {impact?.computable && impact.difference > 0 && f.withheld !== '' && inv(f.withheld === 'no' ? 'Potential loss' : 'Potential savings', peso(impact.difference))}
+                  {impact?.computable && impact.potentialLoss > 0 && f.withheld === 'no' && inv('Potential loss', peso(impact.potentialLoss))}
                   {f.bir === 'yes' && rules.askWithholding && inv('Tax withheld', f.withheld === 'yes' ? `${f.whtRate || '-'}% · ${money(f.whtAmount)}` : f.withheld === 'no' ? 'None' : '-')}
+                  {net && inv('Net amount', peso(net.value))}
                 </div>
                 {rec && rec.possibleDuplicates.length > 0 && <div className="callout warn" style={{ marginTop: 12, marginBottom: 0 }}><Icon name="info" /><div><b>Possible duplicate</b><span>Same invoice, or same vendor, amount and date, as {rec.possibleDuplicates.map((d, i) => <span key={d.id}>{i > 0 && ', '}<Link to={`/receipts/${d.id}`} style={{ color: 'inherit', fontWeight: 600 }}>{d.refNo}</Link></span>)}. If this is a different purchase, carry on.</span></div></div>}
                 {submitBlockers.length > 0 && <div className="callout bad" style={{ marginTop: 12, marginBottom: 0 }} role="alert"><Icon name="info" /><div><b>This cannot be submitted yet</b>{submitBlockers.map((c) => <span key={c.message} style={{ display: 'block' }}>{c.message}</span>)}<button type="button" className="btn sm" style={{ marginTop: 8 }} onClick={() => { const at = steps.indexOf('vat'); if (at >= 0) { setStepIx(at); toTop(); } }}>Go to the VAT details</button></div></div>}

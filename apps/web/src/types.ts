@@ -8,8 +8,11 @@ export interface ReceiptBrief {
   payee: string;
   receiptDate: string;
   amount: number;
+  /** What Accounting pays: the gross `amount` less what is `deducted`. */
+  toPay: number;
+  deducted: { tax: number; discount: number };
   invoiceNo: string | null;
-  transactionType: 'product' | 'service' | null;
+  transactionType: 'product' | 'service' | 'rental' | null;
   birInvoice: boolean | null;
   /** Only receipts made before the client form have one. */
   category: { id: number; name: string } | null;
@@ -118,5 +121,7 @@ export interface BatchDetail extends BatchHead {
   steps: BatchStep[];
   ready: Partial<Record<BatchStep, number>>;
   receipts: (ReceiptBrief & { readyFor: BatchStep | null })[];
-  payable: { id: number; refNo: string; vendor: string; amount: number; version: number; person: string; personId: number }[];
+  /** The total this person would pay now (net amounts). */
+  toPay: number;
+  payable: { id: number; refNo: string; vendor: string; amount: number; toPay: number; deducted: { tax: number; discount: number }; version: number; person: string; personId: number }[];
 }

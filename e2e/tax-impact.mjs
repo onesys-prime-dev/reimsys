@@ -1,6 +1,9 @@
-// Checks the potential tax loss and savings on the dashboard and the employee evaluation, against a running API: the figures follow the Tax withheld answer,
+// Checks the potential tax loss on the dashboard and the employee evaluation, against a running API: the figures follow the Tax withheld answer,
 // a Med Ref sees only their own, management sees every employee, and the totals add up. Needs the API (4000). Usage: node e2e/tax-impact.mjs
+import { spawnSync } from 'node:child_process';
 import { call, loginAll, today, PNG, B, H } from './payment-helpers.mjs';
+// A receipt answered No that is not a product only exists from before the rule (a Service or Rental is Yes), so it is made by changing the saved type.
+const sql = (q) => { const r = spawnSync(process.env.MYSQL ?? 'C:/xampp/mysql/bin/mysql.exe', ['-uroot', 'reimsys', '-N', '-B', '-e', q], { encoding: 'utf8' }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
 
 const U = await loginAll();
 let failed = 0;
@@ -30,25 +33,29 @@ async function submitted(c, extra) {
 
 console.log('The receipt shows what the answer costs');
 const no = await submitted(U.ana, { payee: 'Tax No ' + stamp, invoiceNo: 'TN-' + stamp, withheld: false });
-const yes = await submitted(U.ana, { payee: 'Tax Yes ' + stamp, invoiceNo: 'TY-' + stamp, withheld: true, whtRate: 1, whtAmount: 10 });
+sql(`UPDATE receipt SET transactionType = 'service' WHERE id = ${no.id}`); // stands for a receipt saved before the rule
+const prod = await submitted(U.ana, { payee: 'Tax Product ' + stamp, invoiceNo: 'TP-' + stamp, withheld: false });
+const yes = await submitted(U.ana, { payee: 'Tax Yes ' + stamp, invoiceNo: 'TY-' + stamp, transactionType: 'service', withheld: true, whtRate: 1, whtAmount: 10 });
 const dNo = (await call(U.ana, 'GET', `/receipts/${no.id}`)).d.receipt;
 const dYes = (await call(U.ana, 'GET', `/receipts/${yes.id}`)).d.receipt;
-check('No: tax on the gross (22.40) instead of the net (20.00): a potential loss of 2.40', dNo.impact.ifNo === 22.4 && dNo.impact.ifYes === 20 && dNo.impact.potentialLoss === 2.4 && dNo.impact.potentialSavings === 0, JSON.stringify(dNo.impact));
-check('Yes: the typed rate is used on the net amount, and the saving is 1.20', dYes.impact.rate === 1 && dYes.impact.rateSource === 'entered' && dYes.impact.ifYes === 10 && dYes.impact.ifNo === 11.2 && dYes.impact.potentialSavings === 1.2 && dYes.impact.potentialLoss === 0, JSON.stringify(dYes.impact));
+const dProd = (await call(U.ana, 'GET', `/receipts/${prod.id}`)).d.receipt;
+check('a product answered No: no potential loss and not incomplete (No is the required answer)', dProd.impact.potentialLoss === 0 && dProd.incompleteReasons.length === 0, JSON.stringify([dProd.impact, dProd.incompleteReasons]));
+check('No: tax on the gross (22.40) instead of the net (20.00): a potential loss of 2.40', dNo.impact.ifNo === 22.4 && dNo.impact.ifYes === 20 && dNo.impact.potentialLoss === 2.4 && !('potentialSavings' in dNo.impact), JSON.stringify(dNo.impact));
+check('Yes: the typed rate is used on the net amount, and nothing is lost or saved', dYes.impact.rate === 1 && dYes.impact.rateSource === 'entered' && dYes.impact.ifYes === 10 && dYes.impact.ifNo === 11.2 && !('potentialSavings' in dYes.impact) && dYes.impact.potentialLoss === 0, JSON.stringify(dYes.impact));
 check('an answer of No counts as an incomplete receipt', dNo.incompleteReasons.includes('Tax withheld answered No') && dYes.incompleteReasons.length === 0, JSON.stringify([dNo.incompleteReasons, dYes.incompleteReasons]));
 
 console.log('\nThe Med Ref sees only their own');
 const q = `?from=${DAY}&to=${DAY}`;
 const own = (await call(U.ana, 'GET', '/dashboard/tax-impact' + q)).d;
 check('scope is "own" and there is no employee list', own.scope === 'own' && own.employees.length === 0, JSON.stringify(own.scope));
-check('the totals are exactly this Med Ref\'s receipts', own.totals.receipts === 2 && own.totals.potentialLoss === 2.4 && own.totals.potentialSavings === 1.2 && own.totals.taxWithheld === 10 && own.totals.answeredNo === 1 && own.totals.answeredYes === 1 && own.totals.incomplete === 1, JSON.stringify(own.totals));
+check('the totals are exactly this Med Ref\'s receipts', own.totals.receipts === 3 && own.totals.potentialLoss === 2.4 && !('potentialSavings' in own.totals) && own.totals.taxWithheld === 10 && own.totals.answeredNo === 1 && own.totals.answeredYes === 1 && own.totals.incomplete === 1, JSON.stringify(own.totals));
 const other = (await call(U.mark, 'GET', '/dashboard/tax-impact' + q)).d;
 check('another Med Ref sees none of them', other.totals.receipts === 0 && other.totals.potentialLoss === 0 && other.employees.length === 0, JSON.stringify(other.totals));
 
 console.log('\nManagement sees every employee');
 const all = (await call(U.admin, 'GET', '/dashboard/tax-impact' + q)).d;
 check('scope is "all"', all.scope === 'all');
-check('the company totals match', all.totals.receipts === 2 && all.totals.potentialLoss === 2.4 && all.totals.potentialSavings === 1.2, JSON.stringify(all.totals));
+check('the company totals match', all.totals.receipts === 3 && all.totals.potentialLoss === 2.4 && !('potentialSavings' in all.totals), JSON.stringify(all.totals));
 const listOf = (who, id, more = '') => call(who, 'GET', `/dashboard/tax-impact/receipts?employeeId=${id}${more}`);
 const ana = all.employees.find((e) => e.incomplete === 1);
 const anas = ana ? (await listOf(U.admin, ana.employeeId, q.replace('?', '&'))).d : null;

@@ -31,7 +31,7 @@ async function payBatch(c, id, lines) {
   const f = new FormData();
   f.append('method', 'Bank transfer');
   f.append('paidOn', today());
-  f.append('lines', JSON.stringify(lines.map((l) => ({ receiptId: l.id, version: l.version, amount: l.amount, shortReason: null }))));
+  f.append('lines', JSON.stringify(lines.map((l) => ({ receiptId: l.id, version: l.version, amount: l.toPay, shortReason: null }))));
   f.append('proof', new Blob([Buffer.concat([PNG, Buffer.from('batch proof' + Math.random())])], { type: 'image/png' }), 'proof.png');
   const res = await fetch(`${B}/batches/${id}/pay`, { method: 'POST', headers: H(c, false), body: f });
   return { s: res.status, d: await res.json().catch(() => null) };
