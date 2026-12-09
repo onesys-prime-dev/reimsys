@@ -15,7 +15,7 @@ export const seesEveryone = (auth: AuthContext) => {
 
 export interface ImpactRow {
   id: number; refNo: string; status: string; vendor: string; date: string; employeeId: number; employee: string; gross: number;
-  withheld: boolean | null; taxWithheld: number; potentialLoss: number; potentialSavings: number; computable: boolean; reasons: string[];
+  withheld: boolean | null; /** A product's answer is always No, so it is not counted as one that answered No. */ transactionType: string | null; taxWithheld: number; potentialLoss: number; computable: boolean; reasons: string[];
   /** How the loss is worked out, when it can be: the rate on the gross amount against the rate on the net amount. */
   calc: { rate: number; gross: number; net: number; ifNo: number; ifYes: number } | null;
 }
@@ -40,14 +40,14 @@ export async function impactRows(auth: AuthContext, filter: { from?: string; to?
   const cut = rows.length > LIMIT;
   if (cut) rows.pop();
   return Object.assign(rows.map((r) => {
-    const f = { birInvoice: r.birInvoice, amount: Number(r.amount), vatableAmount: dec(r.vatableAmount), vatAmount: dec(r.vatAmount), vatExemptAmount: dec(r.vatExemptAmount), withheld: r.withheld, whtRate: dec(r.whtRate) };
+    const f = { birInvoice: r.birInvoice, amount: Number(r.amount), vatableAmount: dec(r.vatableAmount), vatAmount: dec(r.vatAmount), vatExemptAmount: dec(r.vatExemptAmount), withheld: r.withheld, whtRate: dec(r.whtRate), transactionType: r.transactionType };
     const t = taxImpact(f, rules);
     return {
       id: r.id, refNo: r.refNo, status: r.status, vendor: r.payee, date: r.receiptDate.toISOString().slice(0, 10), employeeId: r.encoder.id, employee: r.encoder.name,
-      gross: f.amount, withheld: r.withheld, taxWithheld: r.withheld ? dec(r.whtAmount) ?? 0 : 0,
-      potentialLoss: t.potentialLoss, potentialSavings: t.potentialSavings, computable: t.computable,
+      gross: f.amount, withheld: r.withheld, transactionType: r.transactionType, taxWithheld: r.withheld ? dec(r.whtAmount) ?? 0 : 0,
+      potentialLoss: t.potentialLoss, computable: t.computable,
       calc: t.computable ? { rate: t.rate, gross: t.gross, net: t.net, ifNo: t.ifNo, ifYes: t.ifYes } : null,
-      reasons: incompleteReasons({ birInvoice: r.birInvoice, invoiceNo: r.invoiceNo, vendorAddress: r.vendorAddress, vendorTin: r.vendorTin, vatType: r.vatType, vatableAmount: f.vatableAmount, vatAmount: f.vatAmount, withheld: r.withheld }, rules),
+      reasons: incompleteReasons({ birInvoice: r.birInvoice, invoiceNo: r.invoiceNo, vendorAddress: r.vendorAddress, vendorTin: r.vendorTin, vatType: r.vatType, vatableAmount: f.vatableAmount, vatAmount: f.vatAmount, withheld: r.withheld, transactionType: r.transactionType }, rules),
     };
   }), { truncated: cut });
 }
@@ -59,10 +59,9 @@ export function totalsOf(rows: ImpactRow[]) {
   return {
     receipts: rows.length,
     answeredYes: rows.filter((r) => r.withheld === true).length,
-    answeredNo: rows.filter((r) => r.withheld === false).length,
+    answeredNo: rows.filter((r) => r.withheld === false && r.transactionType !== 'product').length,
     taxWithheld: sum(rows, (r) => r.taxWithheld),
     potentialLoss: sum(rows, (r) => r.potentialLoss),
-    potentialSavings: sum(rows, (r) => r.potentialSavings),
     incomplete: incomplete.length,
     // The money tied up in receipts that are incomplete: their potential loss, which is zero when it cannot be worked out.
     incompleteLoss: sum(incomplete, (r) => r.potentialLoss),
@@ -90,11 +89,11 @@ export function byEmployee(rows: ImpactRow[]) {
     const issues = g.filter((r) => r.reasons.length);
     return {
       employeeId: g[0]!.employeeId, employee: g[0]!.employee, receipts: t.receipts, answeredNo: t.answeredNo, incomplete: t.incomplete,
-      potentialLoss: t.potentialLoss, potentialSavings: t.potentialSavings,
+      potentialLoss: t.potentialLoss,
       // The same kind of problem keeps coming back: three or more flagged receipts.
       recurring: issues.length >= 3,
     };
-  }).filter((e) => e.incomplete > 0 || e.potentialSavings > 0).sort((a, b) => b.potentialLoss - a.potentialLoss || b.incomplete - a.incomplete);
+  }).filter((e) => e.incomplete > 0).sort((a, b) => b.potentialLoss - a.potentialLoss || b.incomplete - a.incomplete);
 }
 
 /** Each listed employee, month by month (the last 12 months that have receipts, newest first). The month is the invoice date's month. */
@@ -110,12 +109,12 @@ export function byEmployeeMonth(rows: ImpactRow[], listed: { employeeId: number;
   return {
     months,
     employees: listed.map((e) => {
-      const cells: Record<string, { receipts: number; answeredNo: number; incomplete: number; potentialLoss: number; potentialSavings: number }> = {};
+      const cells: Record<string, { receipts: number; answeredNo: number; incomplete: number; potentialLoss: number }> = {};
       for (const m of months) {
         const g = groups.get(`${e.employeeId}|${m}`);
         if (!g) continue;
         const t = totalsOf(g);
-        cells[m] = { receipts: t.receipts, answeredNo: t.answeredNo, incomplete: t.incomplete, potentialLoss: t.potentialLoss, potentialSavings: t.potentialSavings };
+        cells[m] = { receipts: t.receipts, answeredNo: t.answeredNo, incomplete: t.incomplete, potentialLoss: t.potentialLoss };
       }
       return { employeeId: e.employeeId, employee: e.employee, cells };
     }),
@@ -125,5 +124,5 @@ export function byEmployeeMonth(rows: ImpactRow[], listed: { employeeId: number;
 export function byMonth(rows: ImpactRow[]) {
   const m = new Map<string, ImpactRow[]>();
   for (const r of rows) m.set(r.date.slice(0, 7), [...(m.get(r.date.slice(0, 7)) ?? []), r]);
-  return [...m.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).slice(-12).map(([month, g]) => ({ month, potentialLoss: sum(g, (r) => r.potentialLoss), potentialSavings: sum(g, (r) => r.potentialSavings) }));
+  return [...m.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).slice(-12).map(([month, g]) => ({ month, potentialLoss: sum(g, (r) => r.potentialLoss) }));
 }

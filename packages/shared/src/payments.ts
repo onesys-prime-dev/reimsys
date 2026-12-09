@@ -49,11 +49,11 @@ export const totalOf = (lines: { amount: number }[]) => lines.reduce((s, l) => s
 
 /**
  * The money and date rules for one payment. Used by the server (the real check) and by the payment dialog (so people see the
- * problem before they press the button). `receiptAmounts` maps each receipt id to the amount on the receipt.
+ * problem before they press the button). `amountsDue` maps each receipt id to the amount to pay: its net amount (see amountToPay).
  */
 export function paymentIssues(
   input: { paidOn: string; lines: { receiptId: number; amount: number; shortReason: string | null }[] },
-  receiptAmounts: ReadonlyMap<number, number>,
+  amountsDue: ReadonlyMap<number, number>,
   now = new Date(),
 ): PaymentIssue[] {
   const out: PaymentIssue[] = [];
@@ -63,10 +63,10 @@ export function paymentIssues(
   for (const l of input.lines) {
     if (seen.has(l.receiptId)) { out.push({ code: 'DUPLICATE_RECEIPT', message: 'The same receipt is listed twice.', receiptId: l.receiptId }); continue; }
     seen.add(l.receiptId);
-    const full = receiptAmounts.get(l.receiptId);
-    if (full === undefined) continue;
-    if (cents(l.amount) > cents(full)) out.push({ code: 'OVERPAID', message: `The amount paid cannot be more than the receipt amount (${full.toFixed(2)}).`, receiptId: l.receiptId });
-    else if (cents(l.amount) < cents(full) && !l.shortReason) out.push({ code: 'SHORT_REASON', message: 'Say why less than the full amount was paid.', receiptId: l.receiptId });
+    const due = amountsDue.get(l.receiptId);
+    if (due === undefined) continue;
+    if (cents(l.amount) > cents(due)) out.push({ code: 'OVERPAID', message: `The amount paid cannot be more than the amount to pay (${due.toFixed(2)}).`, receiptId: l.receiptId });
+    else if (cents(l.amount) < cents(due) && !l.shortReason) out.push({ code: 'SHORT_REASON', message: 'Say why less than the amount to pay was paid.', receiptId: l.receiptId });
   }
   return out;
 }

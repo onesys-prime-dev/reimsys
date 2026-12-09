@@ -49,7 +49,7 @@ export function ReadyToPayPage() {
   return (
     <>
       <div className="ph">
-        <div><h1>Ready to pay</h1><p>Approved receipts waiting for payment, by person. One payment covers one person's receipts.</p></div>
+        <div><h1>Ready to pay</h1><p>Approved receipts waiting for payment, by person. One payment covers one person's receipts. Amounts are net: less any tax withheld and discount.</p></div>
         {q.data && <div className="muted" style={{ textAlign: 'right' }}><b style={{ display: 'block', fontSize: '1.3rem', color: 'var(--ink)' }}>{money(q.data.totals.total)}</b>{q.data.totals.count} receipt{q.data.totals.count === 1 ? '' : 's'}</div>}
       </div>
       <ExportPayments />
@@ -77,7 +77,7 @@ export function ReadyToPayPage() {
               <small>{g.payee.branch ? `${g.payee.branch} · ` : ''}{g.count} receipt{g.count === 1 ? '' : 's'} · {money(g.total)}</small>
               {g.count > 1 && <button className="btn sm ghost" onClick={() => selectAll(g.payee.id, g.receipts.map((r) => r.id))}>Select all</button>}
             </div>
-            {g.receipts.map((r) => <ReceiptRow key={r.id} r={r} showEncoder={false} pick={{ on: picked?.payeeId === g.payee.id && picked.ids.includes(r.id), toggle: () => toggle(g.payee.id, r.id) }} />)}
+            {g.receipts.map((r) => <ReceiptRow key={r.id} r={r} showEncoder={false} showToPay pick={{ on: picked?.payeeId === g.payee.id && picked.ids.includes(r.id), toggle: () => toggle(g.payee.id, r.id) }} />)}
           </div>
         ))}
       </div>
@@ -86,7 +86,7 @@ export function ReadyToPayPage() {
       )}
       {group && chosen.length > 0 && (
         <div className="savebar" role="region" aria-label="Selected receipts">
-          <span>{chosen.length} selected · {group.payee.name} · {money(totalOf(chosen))}</span>
+          <span>{chosen.length} selected · {group.payee.name} · {money(totalOf(chosen.map((r) => ({ amount: r.toPay }))))}</span>
           <span style={{ display: 'flex', gap: 8 }}>
             <button className="btn" onClick={() => setPicked(null)}>Clear</button>
             <button className="btn ok" onClick={() => setPaying(true)}>Mark as paid</button>
@@ -96,7 +96,7 @@ export function ReadyToPayPage() {
       {paying && group && (
         <PayDialog
           payee={group.payee.name}
-          lines={chosen.map((r) => ({ id: r.id, refNo: r.refNo, vendor: r.payee, amount: r.amount, version: r.version }))}
+          lines={chosen.map((r) => ({ id: r.id, refNo: r.refNo, vendor: r.payee, amount: r.amount, toPay: r.toPay, deducted: r.deducted, version: r.version }))}
           onClose={() => setPaying(false)}
           onDone={() => { setPaying(false); setPicked(null); }}
         />

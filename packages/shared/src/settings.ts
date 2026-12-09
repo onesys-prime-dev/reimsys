@@ -53,7 +53,7 @@ export const appSettingsSchema = z.object({
 export type AppSettings = z.infer<typeof appSettingsSchema>;
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  vatRate: 12, tolerance: 0.02, defaultWhtRate: 2, allowNoBir: true,
+  vatRate: 12, tolerance: 0.01, defaultWhtRate: 2, allowNoBir: true,
   requireInvoiceNo: true, requireVendorAddress: true, requireVendorTin: true, askWithholding: true, showDescription: true,
   evidenceMaxFiles: 10, evidenceMaxMb: 10, undoMinutes: 10, reminderCheckDays: 2, reminderDecideDays: 2, reminderPayDays: 3, reminderFixDays: 5, sessionIdleMinutes: 60, sessionMaxHours: 12,
   digestOn: true, digestTime: '08:00', reminderOn: true, reminderTime: '09:00', emailDays: '1,2,3,4,5,6', emailTimeZone: 'Asia/Manila', emailLateHours: 3, brandAccent: 'teal',
@@ -68,7 +68,7 @@ export const SETTINGS_SECTIONS: { title: string; help: string; items: { key: key
     items: [
       { key: 'vatRate', label: 'VAT rate', help: 'Used to check that the VAT amount is the right share of the vatable amount.', kind: 'number', unit: '%', step: 0.5 },
       { key: 'tolerance', label: 'Rounding tolerance', help: 'Numbers that differ by no more than this are treated as equal.', kind: 'number', unit: 'PHP', step: 0.01 },
-      { key: 'defaultWhtRate', label: 'Default withholding tax rate', help: 'Used for the potential loss and savings estimate when no rate was typed, for example when "Tax withheld?" is answered No.', kind: 'number', unit: '%', step: 0.5 },
+      { key: 'defaultWhtRate', label: 'Default withholding tax rate', help: 'Used for the potential loss estimate when no rate was typed, for example when "Tax withheld?" is answered No.', kind: 'number', unit: '%', step: 0.5 },
       { key: 'allowNoBir', label: 'Accept receipts without a BIR-registered invoice', help: 'Off: the "No" answer is not offered.', kind: 'bool' },
     ],
   },

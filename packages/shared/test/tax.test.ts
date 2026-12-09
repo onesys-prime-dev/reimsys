@@ -7,12 +7,14 @@ const base = { birInvoice: true, amount: 1120, vatType: 'vatable', vatableAmount
 describe('tax impact', () => {
   it('Yes uses the net amount, No uses the gross amount, and the difference is rate x VAT', () => {
     const yes = taxImpact({ ...base, withheld: true, whtRate: 2 }, rules);
-    expect(yes).toMatchObject({ computable: true, ifYes: 20, ifNo: 22.4, difference: 2.4, potentialSavings: 2.4, potentialLoss: 0, rateSource: 'entered' });
+    expect(yes).toMatchObject({ computable: true, ifYes: 20, ifNo: 22.4, difference: 2.4, potentialLoss: 0, rateSource: 'entered' });
+    // Answering Yes loses nothing, and there is no such thing as a saving: nothing about it is reported.
+    expect(yes).not.toHaveProperty('potentialSavings');
     const no = taxImpact({ ...base, withheld: false }, rules);
-    expect(no).toMatchObject({ ifYes: 20, ifNo: 22.4, potentialLoss: 2.4, potentialSavings: 0, rateSource: 'default', rate: 2 });
+    expect(no).toMatchObject({ ifYes: 20, ifNo: 22.4, potentialLoss: 2.4, rateSource: 'default', rate: 2 });
   });
   it('shows both sides before the question is answered, but claims neither', () => {
-    expect(taxImpact({ ...base, withheld: null }, rules)).toMatchObject({ difference: 2.4, potentialLoss: 0, potentialSavings: 0 });
+    expect(taxImpact({ ...base, withheld: null }, rules)).toMatchObject({ difference: 2.4, potentialLoss: 0 });
   });
   it('invents nothing when the figures are missing or there is no BIR invoice', () => {
     expect(taxImpact({ ...base, vatableAmount: null, withheld: false }, rules)).toMatchObject({ computable: false, potentialLoss: 0 });
@@ -58,7 +60,10 @@ describe('VAT checks', () => {
     expect(lv({ withheld: true, vatableAmount: 900, vatAmount: 108 })).toContain('vatExemptAmount:error');
   });
   it('the total check follows the tolerance and ignores receipts without a BIR invoice', () => {
-    expect(lv({ withheld: false, vatAmount: 120.01 })).toEqual([]);
+    // One centavo out passes with a note; two are stopped by the default tolerance.
+    expect(lv({ withheld: false, vatAmount: 120.01 })).toEqual(['vatAmount:warn']);
+    expect(lv({ withheld: false, vatAmount: 120.02 })).not.toEqual(['vatAmount:warn']);
+    expect(lv({ withheld: false, vatAmount: 120.02 }).length).toBeGreaterThan(0);
     expect(lv({ withheld: false, vatAmount: 121 })).toEqual(['vatAmount:blockSubmit']);
     expect(lv({ withheld: false, vatAmount: 121 }, { ...rules, tolerance: 2 })).toEqual([]);
     expect(vatChecks({ ...base, birInvoice: false, vatAmount: 1 })).toEqual([]);

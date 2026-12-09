@@ -122,7 +122,6 @@ meRouter.delete('/photo', async (req, res) => {
 export async function sendAvatar(userId: number, res: import('express').Response) {
   const u = await prisma.user.findUnique({ where: { id: userId }, select: { photoFile: true } });
   if (!u?.photoFile) throw notFound('No photo.');
-  res.setHeader('Cache-Control', 'private, max-age=300');
   // A photo that is in the database but gone from the disk is a plain "not found", not a server error.
   let buf: Buffer;
   try {
@@ -132,6 +131,8 @@ export async function sendAvatar(userId: number, res: import('express').Response
     throw err;
   }
   const ext = path.extname(u.photoFile).slice(1).toLowerCase();
+  // Only a picture that was found is kept by the browser: a "not found" is asked again next time.
+  res.setHeader('Cache-Control', 'private, max-age=300');
   res.type(ext === 'jpg' ? 'jpeg' : ext || 'jpeg');
   res.send(buf);
 }

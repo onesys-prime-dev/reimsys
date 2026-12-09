@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { PAYMENT_FILTERS, PAYMENT_FILTER_LABEL, batchLabel, canViewBatches } from '@reimsys/shared';
+import { PAYMENT_FILTERS, PAYMENT_FILTER_LABEL, TRANSACTION_LABEL, TRANSACTION_TYPES, batchLabel, canViewBatches } from '@reimsys/shared';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, errMsg, fmtDate, fmtDateTime, money, printUrl } from '../api';
 import { useAuth } from '../auth';
@@ -57,13 +57,13 @@ export function ReportsPage() {
               {(batches.data?.batches.length ?? 0) > 0 && (
                 <Field label="Batch" className="full"><select value={batchId} onChange={(e) => setBatchId(e.target.value)}><option value="">Any batch or none</option>{batches.data!.batches.map((b) => <option key={b.id} value={b.id}>{batchLabel(b)}</option>)}</select></Field>
               )}
-              <Field label="Product or service"><select value={type} onChange={(e) => setType(e.target.value)}><option value="">Product and service</option><option value="product">Product</option><option value="service">Service</option></select></Field>
+              <Field label="Business transaction"><select value={type} onChange={(e) => setType(e.target.value)}><option value="">All types</option>{TRANSACTION_TYPES.map((t) => <option key={t} value={t}>{TRANSACTION_LABEL[t]}</option>)}</select></Field>
               <Field label="Payment"><select aria-label="Payment" value={payment} onChange={(e) => setPayment(e.target.value as typeof payment)}>{PAYMENT_FILTERS.map((k) => <option key={k} value={k}>{PAYMENT_FILTER_LABEL[k]}</option>)}</select></Field>
               <div className="f"><span>Format</span><div className="seg">{(['pdf', 'xlsx', 'csv'] as const).map((k) => <button key={k} type="button" className={format === k ? 'on' : ''} onClick={() => setFormat(k)}>{k.toUpperCase()}</button>)}</div></div>
             </div>
             <div className="callout ok" style={{ margin: '18px 0 0' }}>
               <Icon name="info" />
-              <div>{bad ? <b>Choose a valid date range</b> : preview.data ? <><b>{preview.data.count} {payment === 'paid' ? 'paid' : payment === 'unpaid' ? 'not yet paid' : 'approved'} record{preview.data.count === 1 ? '' : 's'} match</b><span>Total {money(preview.data.total)} · paid {money(preview.data.paid)} · not yet paid {money(preview.data.unpaid)}</span></> : <b>Checking…</b>}</div>
+              <div>{bad ? <b>Choose a valid date range</b> : preview.data ? <><b>{preview.data.count} {payment === 'paid' ? 'paid' : payment === 'unpaid' ? 'not yet paid' : 'approved'} record{preview.data.count === 1 ? '' : 's'} match</b><span>Gross total {money(preview.data.total)} · paid {money(preview.data.paid)} · not yet paid {money(preview.data.unpaid)}</span></> : <b>Checking…</b>}</div>
             </div>
             <div className="formbar"><button className="btn pri" disabled={bad || !preview.data?.count || gen.isPending || !can('report.generate')} onClick={() => gen.mutate()}><Icon name="chart" size={18} />Generate {format.toUpperCase()}</button></div>
           </div>

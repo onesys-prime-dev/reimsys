@@ -5,19 +5,19 @@ import { api, money } from '../api';
 import { Icon, Modal } from '../ui';
 
 interface Totals {
-  receipts: number; answeredYes: number; answeredNo: number; taxWithheld: number; potentialLoss: number; potentialSavings: number;
+  receipts: number; answeredYes: number; answeredNo: number; taxWithheld: number; potentialLoss: number;
   incomplete: number; incompleteLoss: number; notEstimable: number;
 }
 interface Worst { id: number; refNo: string; vendor: string; date: string; employee: string; potentialLoss: number; reasons: string[] }
 interface Employee {
-  employeeId: number; employee: string; receipts: number; answeredNo: number; incomplete: number; potentialLoss: number; potentialSavings: number; recurring: boolean;
+  employeeId: number; employee: string; receipts: number; answeredNo: number; incomplete: number; potentialLoss: number; recurring: boolean;
 }
 /** One receipt with a problem, in the window about one person. */
 interface Submission { id: number; refNo: string; vendor: string; date: string; potentialLoss: number; reasons: string[]; calc: { rate: number; gross: number; net: number; ifNo: number; ifYes: number } | null }
 interface Period { from: string; to: string }
-interface Cell { receipts: number; answeredNo: number; incomplete: number; potentialLoss: number; potentialSavings: number }
+interface Cell { receipts: number; answeredNo: number; incomplete: number; potentialLoss: number }
 interface EmployeeMonths { months: string[]; employees: { employeeId: number; employee: string; cells: Record<string, Cell> }[] }
-interface Impact { scope: 'all' | 'own'; people?: { id: number; name: string }[]; employeeId?: number | null; truncated?: boolean; rate: number; totals: Totals; months: { month: string; potentialLoss: number; potentialSavings: number }[]; worst: Worst[]; employees: Employee[]; employeeMonths?: EmployeeMonths }
+interface Impact { scope: 'all' | 'own'; people?: { id: number; name: string }[]; employeeId?: number | null; truncated?: boolean; rate: number; totals: Totals; months: { month: string; potentialLoss: number }[]; worst: Worst[]; employees: Employee[]; employeeMonths?: EmployeeMonths }
 
 const monthName = (m: string) => new Date(m + "-01T00:00:00").toLocaleDateString("en-PH", { month: "short", year: "numeric" });
 
@@ -50,7 +50,7 @@ export function TaxImpactPage() {
   return (
     <>
       <div className="ph">
-        <div><h1>Tax withheld: potential loss and savings</h1><p>What answering No may cost, and what Yes may save.</p></div>
+        <div><h1>Tax withheld: potential loss</h1><p>What answering No may cost.</p></div>
         <Link className="btn" to="/"><Icon name="back" size={16} />Dashboard</Link>
       </div>
       <TaxImpactSection />
@@ -60,7 +60,7 @@ export function TaxImpactPage() {
 
 type Tab = 'months' | 'worst' | 'employees';
 
-/** Potential tax loss and savings, and the employee evaluation. Every figure is a potential one, not a verified one, and says so. */
+/** Potential tax loss, and the employee evaluation. Every figure is a potential one, not a verified one, and says so. */
 function TaxImpactSection() {
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
@@ -75,7 +75,7 @@ function TaxImpactSection() {
   const d = useQuery({ queryKey: ['dashboard', 'tax-impact', from, to, who, flagged], queryFn: () => api<Impact>(`/dashboard/tax-impact${q ? `?${q}` : ''}`), refetchInterval: 60_000 });
   const t = d.data?.totals;
   const all = d.data?.scope === 'all';
-  const maxBar = Math.max(1, ...(d.data?.months ?? []).map((m) => Math.max(m.potentialLoss, m.potentialSavings)));
+  const maxBar = Math.max(1, ...(d.data?.months ?? []).map((m) => m.potentialLoss));
   const picked: Tab = tab ?? (all ? 'employees' : 'months');
   const shown: Tab = picked === 'employees' && !all ? 'months' : picked;
 
@@ -94,7 +94,6 @@ function TaxImpactSection() {
 
       <div className="tilegrid" data-testid="ti-tiles">
         <div className="tile alert"><small>Potential loss (answered No)</small><b data-testid="ti-loss">{t ? money(t.potentialLoss) : '–'}</b></div>
-        <div className="tile"><small>Potential savings (answered Yes)</small><b data-testid="ti-savings">{t ? money(t.potentialSavings) : '–'}</b></div>
         <div className="tile"><small>Tax withheld (answered Yes)</small><b data-testid="ti-withheld">{t ? money(t.taxWithheld) : '–'}</b></div>
         <div className="tile"><small>Answered No</small><b data-testid="ti-no">{t ? `${t.answeredNo} of ${t.receipts}` : '–'}</b></div>
         <div className="tile"><small>Incomplete receipts</small><b data-testid="ti-incomplete">{t ? t.incomplete : '–'}</b></div>
@@ -102,7 +101,7 @@ function TaxImpactSection() {
 
       <details className="tihow">
         <summary>How these figures are worked out</summary>
-        <p>They are <b>potential</b> figures, not verified. Answering Yes works the tax out on the net amount (vatable plus VAT-exempt) and answering No on the gross amount, so the difference is the rate times the VAT.{d.data && ` Where no rate was entered, the usual rate of ${d.data.rate}% is used.`}{d.data?.truncated && ' Only the newest 20,000 receipts are counted. Narrow the dates to see the rest.'}</p>
+        <p>They are <b>potential</b> figures, not verified. With Yes the tax is worked out on the amount without VAT (vatable plus VAT-exempt), with No on the gross amount. The potential loss of a receipt answered No is the difference, which is the rate times the VAT. Answering Yes has no loss.{d.data && ` Where no rate was entered, the usual rate of ${d.data.rate}% is used.`}{d.data?.truncated && ' Only the newest 20,000 receipts are counted. Narrow the dates to see the rest.'}</p>
         {t && t.notEstimable > 0 && <p>{t.notEstimable} incomplete receipt{t.notEstimable === 1 ? '' : 's'} lack the figures needed to estimate a loss, so {t.notEstimable === 1 ? 'it counts' : 'they count'} as ₱0.00 until the details are completed.</p>}
       </details>
 
@@ -117,15 +116,15 @@ function TaxImpactSection() {
 
           {d.data && shown === 'months' && (
             d.data.months.length ? (
-              <div className="tibars" role="img" aria-label="Potential loss and savings by month">
+              <div className="tibars" role="img" aria-label="Potential loss by month">
                 {d.data.months.map((m) => (
                   <div key={m.month} className="tibar">
                     <span className="tibar-l">{monthName(m.month)}</span>
-                    <span className="tibar-t"><i className="loss" style={{ width: `${(m.potentialLoss / maxBar) * 100}%` }} /><i className="save" style={{ width: `${(m.potentialSavings / maxBar) * 100}%` }} /></span>
-                    <span className="tibar-v">{money(m.potentialLoss)} lost · {money(m.potentialSavings)} saved</span>
+                    <span className="tibar-t"><i className="loss" style={{ width: `${(m.potentialLoss / maxBar) * 100}%` }} /></span>
+                    <span className="tibar-v">{money(m.potentialLoss)}</span>
                   </div>
                 ))}
-                <div className="tilegend"><span><i className="loss" />Potential loss</span><span><i className="save" />Potential savings</span></div>
+                <div className="tilegend"><span><i className="loss" />Potential loss</span></div>
               </div>
             ) : <p className="muted">No receipts in this period.</p>
           )}
@@ -178,7 +177,7 @@ function EmployeePane({ employees, byMonth, period }: { employees: Employee[]; b
       <div className="matrix"><table style={{ minWidth: 680 }} data-testid="ti-employees">
         <thead><tr>
           <th style={{ textAlign: 'left' }}>Employee</th><th style={{ textAlign: 'right' }}>Receipts</th><th style={{ textAlign: 'left', minWidth: 150 }}>Answered No</th>
-          <th style={{ textAlign: 'right' }}>Incomplete</th><th style={{ textAlign: 'left', minWidth: 150 }}>Potential loss</th><th style={{ textAlign: 'right' }}>Potential savings</th>
+          <th style={{ textAlign: 'right' }}>Incomplete</th><th style={{ textAlign: 'left', minWidth: 150 }}>Potential loss</th>
         </tr></thead>
         <tbody>{list.map((e) => <EmployeeRow key={e.employeeId} e={e} maxLoss={maxLoss} onOpen={() => setOpenId(e.employeeId)} />)}</tbody>
       </table></div>
@@ -200,7 +199,6 @@ function EmployeeRow({ e, maxLoss, onOpen }: { e: Employee; maxLoss: number; onO
       <td><div className="ev-meter" title={`${e.answeredNo} of ${e.receipts} receipts`}><span className="ev-track"><i style={{ width: `${pct}%` }} /></span><b>{e.answeredNo}</b><small className="muted">{pct}%</small></div></td>
       <td style={{ textAlign: 'right' }}>{e.incomplete}</td>
       <td><div className="ev-meter"><span className="ev-track loss"><i style={{ width: `${(e.potentialLoss / maxLoss) * 100}%` }} /></span><b>{money(e.potentialLoss)}</b></div></td>
-      <td style={{ textAlign: 'right' }}>{money(e.potentialSavings)}</td>
     </tr>
   );
 }
@@ -215,7 +213,7 @@ function EmployeeModal({ e, months, period, onClose }: { e: Employee; months: Re
   const [month, setMonth] = useState<string | null>(cur);
   const keys = [...new Set([cur, ...Object.keys(months)])].sort().reverse();
   const tag = (m: string) => (m === cur ? 'This month' : m === prev ? 'Last month' : '');
-  const figs: Cell = month ? (months[month] ?? { receipts: 0, answeredNo: 0, incomplete: 0, potentialLoss: 0, potentialSavings: 0 }) : e;
+  const figs: Cell = month ? (months[month] ?? { receipts: 0, answeredNo: 0, incomplete: 0, potentialLoss: 0 }) : e;
   const pct = figs.receipts ? Math.round((figs.answeredNo / figs.receipts) * 100) : 0;
   // Fetched for the month picked (or the whole period) within the page's dates: the newest ones, shown with the largest loss on top.
   const q = new URLSearchParams({ employeeId: String(e.employeeId), ...(month ? { month } : {}), ...(period.from ? { from: period.from } : {}), ...(period.to ? { to: period.to } : {}) }).toString();
@@ -233,7 +231,6 @@ function EmployeeModal({ e, months, period, onClose }: { e: Employee; months: Re
         <div><small>Answered No</small><b>{figs.answeredNo}</b><em>{pct}% of {month ? 'that month' : 'their receipts'}</em></div>
         <div><small>Incomplete</small><b>{figs.incomplete}</b></div>
         <div className="loss"><small>Potential loss</small><b>{money(figs.potentialLoss)}</b></div>
-        <div><small>Potential savings</small><b>{money(figs.potentialSavings)}</b></div>
       </div>
       {keys.length > 0 && (
         <label className="ev-pick">Month

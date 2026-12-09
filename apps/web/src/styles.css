@@ -338,7 +338,9 @@ label.f .hint,div.cut-f .hint{font-weight:400;color:var(--muted)}
   .urow{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"nm st" "em em" "rl rl"}
   .urow .nm{grid-area:nm}.urow .em{grid-area:em}.urow .rl{grid-area:rl}.urow .stt{grid-area:st}
   .actionbar{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom,0px) + 62px);z-index:25;background:var(--surface);border-top:1px solid var(--line);padding:10px 16px;box-shadow:0 -6px 18px rgba(0,0,0,.08)}
-  .actionbar .btn{flex:1}
+  .actionbar .btn{flex:1;padding-inline:10px}
+  /* Room under the page for the bar, so it never covers the last line. */
+  .page:has(.actionbar:not(:empty)){padding-bottom:150px}
   .stage{height:340px}
   .panel{right:16px}
   .dl{grid-template-columns:104px minmax(0,1fr)}
@@ -743,7 +745,7 @@ section.card[id]{scroll-margin-top:84px}
 .tibar{display:grid;grid-template-columns:72px 1fr;grid-template-areas:'l t' '. v';gap:2px 10px;align-items:center;font-size:.84rem}
 .tibar-l{grid-area:l;color:var(--muted)}.tibar-t{grid-area:t;display:grid;gap:3px}.tibar-v{grid-area:v;color:var(--muted);font-variant-numeric:tabular-nums}
 .tibar-t i,.tilegend i{display:block;height:8px;border-radius:4px;min-width:2px}
-.tibar-t i.loss,.tilegend i.loss{background:var(--bad)}.tibar-t i.save,.tilegend i.save{background:var(--ok)}
+.tibar-t i.loss,.tilegend i.loss{background:var(--bad)}
 .tilegend{display:flex;gap:16px;font-size:.84rem;color:var(--muted)}.tilegend span{display:flex;align-items:center;gap:6px}.tilegend i{width:14px;height:8px}
 tr.sub td{background:var(--soft);font-size:.86rem}
 .tilegrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:20px}
@@ -751,6 +753,13 @@ tr.sub td{background:var(--soft);font-size:.86rem}
 
 .fwrap{position:relative;min-width:0}
 .fwrap>label.f>span:first-child{padding-right:36px}
+.f-ctl{display:flex;flex-direction:column;gap:6px;min-width:0}
+/* In the receipt form the boxes of one row line up, whatever the length of their labels: the label is one row of the grid, the box (and its notes) the next. */
+.form.align{row-gap:6px}
+.form.align>*{margin-bottom:10px}
+.form.align>.fwrap,.form.align>label.f{display:grid;grid-row:span 2;grid-template-rows:subgrid;row-gap:6px}
+.form.align>.fwrap>label.f{display:grid;grid-row:1/span 2;grid-template-rows:subgrid;row-gap:6px}
+.form.align>.fwrap>.fg-slot{top:-3px}
 .fg-slot{position:absolute;top:-3px;right:0}
 .fg-slot .fg-open{margin-left:0}
 
@@ -1047,3 +1056,35 @@ button.cl-pick{cursor:pointer}
 .pm-save{display:flex;align-items:center;gap:8px;margin-left:auto}
 .pm-unsaved{color:var(--warn);font-weight:600}
 @media(max-width:600px){.pm-first{display:none}.pm-n{display:none}.pm-list li{gap:2px;padding:6px}.pm-icon{width:32px}}
+/* Net amount on the form: gross less tax withheld and discount. */
+.netbox{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--soft)}
+.netbox span{font-weight:600}
+.netbox b{font-size:1.15rem;font-variant-numeric:tabular-nums}
+.netbox small{flex:1 1 100%;color:var(--muted)}
+/* The progress bar's steps are buttons: finished steps, and any step of a receipt being edited, can be tapped. */
+.steps li{padding:0}
+.steps li .stepbtn{display:flex;align-items:center;gap:8px;width:100%;min-width:0;padding:11px 14px;border:0;border-radius:inherit;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.steps li .stepbtn:disabled{cursor:default}
+.steps li .stepbtn:not(:disabled):hover{background:color-mix(in srgb,var(--accent) 8%,transparent)}
+.steps li .stepbtn:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+/* Names do not fit side by side with seven steps or more (the form column is narrow even on a wide screen), or on a tablet or small window:
+   only the current one shows its name, the rest show their number. */
+.steps.many li em{display:none}
+.steps.many li.on{flex:1 1 auto}
+.steps.many li.on em{display:block}
+.steps.many li:not(.on){flex:0 0 auto}
+@media (max-width:1000px){
+  .steps li em{display:none}
+  .steps li.on{flex:1 1 auto}
+  .steps li.on em{display:block}
+  .steps li:not(.on){flex:0 0 auto}
+}
+@media (max-width:640px){.steps li .stepbtn{padding:11px}}
+/* A finished step keeps its number (so you can tell which one it is) and gets a small tick on the corner. */
+.steps li span{position:relative}
+.steps li.done span::after{content:"✓";position:absolute;top:-5px;right:-6px;width:13px;height:13px;border-radius:50%;display:grid;place-items:center;background:#fff;color:var(--ok);border:1.5px solid var(--ok);font-size:.55rem;font-weight:800;line-height:1}
+/* A narrow phone: a lesser button in the bottom bar is shown as its icon, so the others stay in one row. */
+@media (max-width:480px){
+  .actionbar .btn.compact:not(:only-child){flex:0 0 46px;padding-inline:0}
+  .actionbar .btn.compact:not(:only-child) span{display:none}
+}

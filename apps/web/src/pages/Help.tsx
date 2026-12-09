@@ -68,7 +68,7 @@ export function HelpPage() {
         <><b>Reimbursement code:</b> this step shows the batch the receipt will go into. Its code is the reimbursement code. With no open batch, press <b>Open batch</b>, or carry on and you are asked when you submit.</>,
         <><b>Reimbursement details:</b> say whether the invoice is BIR-registered. If it is not, only the date, vendor, address and amount are needed.</>,
         <><b>Invoice details:</b> copy what is on the invoice. Beside the questions that have one, press the small <b>i</b> button to see a sample invoice with the place to look marked. Press outside the picture or <b>Close</b> to go back. The vendor TIN takes numbers only; the dashes are put in for you.</>,
-        <><b>VAT details:</b> say whether the invoice is vatable, then the vatable amount, VAT, VAT-exempt amount and discount (write 0 when there is none). Then answer <b>Tax withheld?</b>. With <b>Yes</b> the amounts must add up and you add the withholding rate and amount on the next step. With <b>No</b> the form shows a potential loss in yellow: it is an estimate, not a verified figure.</>,
+        <><b>VAT details:</b> say whether the invoice is vatable, then the vatable amount, VAT, VAT-exempt amount and discount (write 0 when there is none). Then answer <b>Tax withheld?</b>. It follows the <b>Business transaction</b> you chose on the invoice step: a <b>Product</b> is <b>No</b>, a <b>Service</b> or a <b>Rental</b> is <b>Yes</b>. The form fills this in for you, and does not let you go on with the other answer. With <b>Yes</b> the amounts must add up and you add the withholding rate and amount on the next step. With <b>No</b> the form shows a potential loss in yellow: it is an estimate, not a verified figure. The form also shows the <b>net amount</b>: the gross amount less the tax withheld and the discount. <b>The net amount is what you are reimbursed</b>, so it should be what you paid the vendor: for a service or a rental, that is the amount after the tax you kept back.</>,
         <><b>Reason for spending:</b> say why the money was spent, pick what it was for, and choose where to charge it: the location, then the hospital or company, then the doctor if it has doctors listed. Type in a box to search. Ask an administrator to add one that is missing.</>,
         <><b>Proof and review:</b> add the photo or PDF. Press <b>Scan receipt</b> to take the picture with the camera: lay the receipt flat in good light, keep all four corners in view, and wait for the green outline. You can drag the four dots in the editor if the outline is off. Check the summary, then <b>Submit</b>.</>,
       ]} />
@@ -77,6 +77,7 @@ export function HelpPage() {
       <p>The receipts you submit are collected in your own <b>batch</b>, under one code. You open it and you close it, and you have one open at a time. There is no fixed period: it runs from the day you open it until you close it. See it on the <b>Dashboard</b> or under <Link to="/batches">My batch</Link>.</p>
       <ul>
         <li><b>Open:</b> press <b>Open batch</b>, or just submit a receipt and answer <b>Open a new batch?</b>. Saving a draft opens nothing.</li>
+        <li><b>Add to it:</b> open the batch and press <b>Add receipt</b>. It joins the batch when you submit it.</li>
         <li><b>Close:</b> press <b>Close batch</b> when you are done. <b>You are not reimbursed until it is closed.</b> A batch cannot be closed while it is empty, or while you have a draft dated on or after the day it was opened: submit or delete that draft first.</li>
         <li><b>The date rule:</b> a batch takes receipts dated on the day it was opened or later. An older receipt is not accepted, even for your first batch or for the days between two batches.</li>
         <li><b>An older receipt you really need to claim:</b> open a batch, save the receipt, then press <b>Ask to accept it</b> and explain why. It stays a draft until an admin answers. If accepted, it is sent into your open batch and marked <b>Late</b>; if not, you see the reason. Changing its date or amount cancels the request or the acceptance.</li>
@@ -102,7 +103,7 @@ export function HelpPage() {
       <Steps items={[
         <>Open the <b>Receipts</b> list. The oldest waiting receipts are first. A waiting time in orange means it has waited longer than it should.</>,
         <>Open a receipt and press <b>Open evidence</b>. Opening it is recorded with your name. <b>You must open the evidence before you can check it.</b></>,
-        <>Compare the photo with the details: vendor, date, amount, invoice number. Zoom in on the photo with the wheel or the + button, and drag it to move around.</>,
+        <>Compare the photo with the details: vendor, date, amount, invoice number. Check the discount and tax withheld too: the <b>net amount</b> is what will be paid. Zoom in on the photo with the wheel or the + button, and drag it to move around.</>,
         <>All good? <b>Mark checked</b> (remarks are optional). Something wrong? <b>Return</b> it and tick what is wrong. The Med Ref gets a Fix button for each.</>,
         <>Need a quick answer instead? Use the <b>Comments</b> box on the receipt to ask a question without sending it back.</>,
       ]} />
@@ -133,7 +134,7 @@ export function HelpPage() {
         <>Open <Link to="/pay">Ready to pay</Link>. Approved receipts are grouped by person. One payment covers one person&apos;s receipts.</>,
         <>A receipt is listed once its <b>batch is closed</b>. The page says how many approved receipts are still waiting for that. You are told when a batch is closed.</>,
         <>Tick the receipts you are paying (or <b>Select all</b> for that person), then press <b>Mark as paid</b>.</>,
-        <>Choose the payment method and date, and attach the <b>proof of payment</b> (a photo or PDF). A shortfall on a receipt needs a reason.</>,
+        <>Choose the payment method and date, and attach the <b>proof of payment</b> (a photo or PDF). Each receipt starts at its <b>net amount</b>: the gross less the tax withheld and the discount. You cannot pay more than that, and paying less needs a reason.</>,
         <>The Med Ref gets an email. The receipts become <b>Paid</b> and cannot be edited.</>,
       ]} />
       <p>Paid by mistake? <b>Reverse payment</b> (a reason is required) puts the receipt back to Approved, and the original payment stays on record.</p>

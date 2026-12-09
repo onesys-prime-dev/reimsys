@@ -58,7 +58,7 @@ for (const [label, size] of [['computer', { width: 1366, height: 800 }], ['phone
   await m.click('.tisum a:has-text("Details")');
   await m.waitForURL(/\/tax-impact$/);
   await m.waitForSelector('.taximpact .tile b');
-  ok('the details page has the five figures', (await m.locator('.taximpact .tile').count()) === 5);
+  ok('the details page has the four figures, and none about savings', (await m.locator('.taximpact .tile').count()) === 4 && !/savings/i.test(await m.locator('.taximpact').innerText()));
   ok('the dates are side by side, not stacked', await m.evaluate(() => { const l = [...document.querySelectorAll('.tifilter label')].filter((x) => /^(From|To)$/.test(x.querySelector('span').textContent)).map((x) => x.getBoundingClientRect()); return l.length === 2 && (Math.abs(l[0].top - l[1].top) < 4 || innerWidth < 500); }));
   ok('the detail is in three tabs, the employee evaluation first and open', (await m.getByRole('tab').count()) === 3 && (await m.locator('[data-testid=ti-eval]').count()) === 1 && (await m.locator('.tibars').count()) === 0);
   await m.getByRole('tab', { name: 'By month' }).click(); await m.waitForSelector('.tibars');

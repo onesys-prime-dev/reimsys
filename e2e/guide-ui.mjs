@@ -4,7 +4,7 @@ import { chromium } from 'playwright';
 import { call, loginAll, today, F } from './payment-helpers.mjs';
 
 const U = await loginAll();
-const r = (await call(U.ana, 'POST', '/receipts', { payee: 'Guide shop', receiptDate: today(), amount: 1120, ...F, birInvoice: true, invoiceUnderCompany: true, seenCompany: true, seenTin: true, seenAddress: true, invoiceNo: 'G-' + Date.now(), vendorTin: '123-456-789-00000', transactionType: 'product', vatType: 'vatable', vatableAmount: 1000, vatAmount: 120, withheld: true, whtRate: 2, whtAmount: 20, description: 'g' })).d.receipt;
+const r = (await call(U.ana, 'POST', '/receipts', { payee: 'Guide shop', receiptDate: today(), amount: 1120, ...F, birInvoice: true, invoiceUnderCompany: true, seenCompany: true, seenTin: true, seenAddress: true, invoiceNo: 'G-' + Date.now(), vendorTin: '123-456-789-00000', transactionType: 'product', vatType: 'vatable', vatableAmount: 1000, vatAmount: 120, transactionType: 'service', withheld: true, whtRate: 2, whtAmount: 20, description: 'g' })).d.receipt;
 const browser = await chromium.launch({ channel: 'chrome' });
 let failed = 0;
 const ok = (n, c, x = '') => { console.log(c ? '  ok  ' : '  FAIL', n, c ? '' : x); if (!c) failed++; };

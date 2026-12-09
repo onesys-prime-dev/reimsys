@@ -8,7 +8,7 @@ import { prisma } from '../db.js';
 import { audit } from '../lib/audit.js';
 import { badRequest, forbidden, notFound } from '../lib/errors.js';
 import { getPaymentMethods, savePaymentMethods } from '../lib/paymentMethods.js';
-import { dateOnly, receiptBrief, receiptInclude, visibleWhere } from '../lib/receipts.js';
+import { dateOnly, deducted, receiptBrief, receiptInclude, toPay, visibleWhere } from '../lib/receipts.js';
 import { payableBatch } from '../lib/batches.js';
 import { toCsv } from '../lib/reports.js';
 import { readFile } from '../lib/storage.js';
@@ -49,16 +49,18 @@ paymentsRouter.get('/queue', requirePerm('payment.mark'), async (req, res) => {
   const rows = await prisma.receipt.findMany({ where: { AND: [mine, payableBatch] }, include: receiptInclude, orderBy: [{ decidedAt: 'asc' }, { id: 'asc' }], take: 1000 });
   const waitingForClose = await prisma.receipt.count({ where: { AND: [mine, { batch: { closedAt: null } }] } });
   const people = await prisma.user.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.encoderId))] } }, select: { id: true, name: true, branch: true } });
+  // Every total here is money to be paid: the net amounts.
+  const due = (list: typeof rows) => totalOf(list.map((r) => ({ amount: toPay(r) })));
   const groups = people.map((payee) => {
     const mine = rows.filter((r) => r.encoderId === payee.id);
-    return { payee, count: mine.length, total: totalOf(mine.map((r) => ({ amount: Number(r.amount) }))), receipts: mine.map(receiptBrief) };
+    return { payee, count: mine.length, total: due(mine), receipts: mine.map(receiptBrief) };
   }).sort((a, b) => a.payee.name.localeCompare(b.payee.name));
   // The same receipts seen by batch, so a whole batch can be paid from its own page.
   const batches = [...new Map(rows.filter((r) => r.batch).map((r) => [r.batch!.id, r.batch!])).values()].map((b) => {
     const mine = rows.filter((r) => r.batchId === b.id);
-    return { ...b, count: mine.length, people: new Set(mine.map((r) => r.encoderId)).size, total: totalOf(mine.map((r) => ({ amount: Number(r.amount) }))) };
+    return { ...b, count: mine.length, people: new Set(mine.map((r) => r.encoderId)).size, total: due(mine) };
   }).sort((a, b) => a.code.localeCompare(b.code));
-  res.json({ waitingForClose, groups, batches, totals: { count: rows.length, total: totalOf(rows.map((r) => ({ amount: Number(r.amount) }))) } });
+  res.json({ waitingForClose, groups, batches, totals: { count: rows.length, total: due(rows) } });
 });
 
 /* ---------- mark as paid ---------- */
@@ -98,8 +100,9 @@ paymentsRouter.get('/export', requirePerm('payment.mark'), async (req, res) => {
     take: 20000,
   });
   rows.sort((a, b) => a.payment!.paidOn.getTime() - b.payment!.paidOn.getTime() || a.payment!.paymentNo.localeCompare(b.payment!.paymentNo) || a.id - b.id);
-  const head = ['Payment no.', 'Paid on', 'Method', 'Paid to', 'Receipt ref.', 'Vendor', 'Invoice no.', 'Invoice date', 'Receipt amount (PHP)', 'Amount paid (PHP)', 'Short-payment reason', 'Recorded by', 'Batch'];
-  const data = rows.map((r) => [r.payment!.paymentNo, dateOnly(r.payment!.paidOn), r.payment!.method, r.payment!.payee.name, r.refNo, r.payee, r.invoiceNo ?? '', dateOnly(r.receiptDate), Number(r.amount), Number(r.paidAmount ?? 0), r.paidShortReason ?? '', r.payment!.recordedBy.name, r.batch?.code ?? '']);
+  // The last three explain a payment lower than the receipt, and give the accountant the tax that was held back.
+  const head = ['Payment no.', 'Paid on', 'Method', 'Paid to', 'Receipt ref.', 'Vendor', 'Invoice no.', 'Invoice date', 'Receipt amount (PHP)', 'Amount paid (PHP)', 'Short-payment reason', 'Recorded by', 'Batch', 'Tax withheld (PHP)', 'Discount (PHP)', 'Net amount (PHP)'];
+  const data = rows.map((r) => [r.payment!.paymentNo, dateOnly(r.payment!.paidOn), r.payment!.method, r.payment!.payee.name, r.refNo, r.payee, r.invoiceNo ?? '', dateOnly(r.receiptDate), Number(r.amount), Number(r.paidAmount ?? 0), r.paidShortReason ?? '', r.payment!.recordedBy.name, r.batch?.code ?? '', deducted(r).tax, deducted(r).discount, toPay(r)]);
   await audit(req, { action: 'payment.exported', entityType: 'export', summary: `exported ${rows.length} paid receipt${rows.length === 1 ? '' : 's'} (${from.toISOString().slice(0, 10)} to ${to.toISOString().slice(0, 10)})` });
   const name = `payments-${from.toISOString().slice(0, 10)}-to-${to.toISOString().slice(0, 10)}`;
   if (req.query.format !== 'xlsx') {
@@ -111,8 +114,7 @@ paymentsRouter.get('/export', requirePerm('payment.mark'), async (req, res) => {
   ws.addRow(head).font = { bold: true };
   data.forEach((d) => ws.addRow(d));
   ws.columns.forEach((c) => { c.width = 20; });
-  ws.getColumn(9).numFmt = '#,##0.00';
-  ws.getColumn(10).numFmt = '#,##0.00';
+  for (const c of [9, 10, 14, 15, 16]) ws.getColumn(c).numFmt = '#,##0.00';
   res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').attachment(`${name}.xlsx`).send(Buffer.from(await wb.xlsx.writeBuffer()));
 });
 

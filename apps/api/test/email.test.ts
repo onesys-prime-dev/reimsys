@@ -172,8 +172,8 @@ describe('sample previews fit the email they belong to', () => {
 describe('payment emails', () => {
   it('the paid email lists every receipt, the method and the total, and escapes what people typed', async () => {
     const data = paidEmailData({ paymentNo: 'PAY-2026-000007', method: 'GCash <b>', paidOn: '2026-10-15', actorName: 'Rica Tan' }, [
-      { id: 1, refNo: 'RC-2026-000001', payee: 'Mercury <script>', amount: 1284.5, paid: 1284.5 },
-      { id: 2, refNo: 'RC-2026-000002', payee: 'Shell', amount: 700, paid: 600 },
+      { id: 1, refNo: 'RC-2026-000001', payee: 'Mercury <script>', amount: 1284.5, due: 1284.5, deducted: { tax: 0, discount: 0 }, paid: 1284.5 },
+      { id: 2, refNo: 'RC-2026-000002', payee: 'Shell', amount: 700, due: 700, deducted: { tax: 0, discount: 0 }, paid: 600 },
     ]);
     const m = await render('paid', { ...data, recipientName: 'Ana' }, HTTPS);
     expect(m.subject).toBe('Payment sent: PAY-2026-000007');
@@ -184,6 +184,18 @@ describe('payment emails', () => {
     expect(m.html).not.toContain('<script>');
     expect(m.html).toContain('Mercury &lt;script&gt;');
     expect(m.html).toContain('GCash &lt;b&gt;');
+  });
+  it('says why a receipt was paid less than it shows when tax was withheld or there was a discount', () => {
+    const p = { paymentNo: 'PAY-2026-000008', method: 'Cash', paidOn: '2026-10-15', actorName: 'Rica Tan' };
+    const data = paidEmailData(p, [
+      { id: 1, refNo: 'RC-1', payee: 'Corner', amount: 112, due: 110, deducted: { tax: 2, discount: 0 }, paid: 110 },
+      { id: 2, refNo: 'RC-2', payee: 'Shell', amount: 112, due: 105, deducted: { tax: 2, discount: 5 }, paid: 100 },
+    ]);
+    expect(data.receiptList.split('\n')).toEqual([
+      '• RC-1 · Corner · PHP 110.00 (receipt PHP 112.00 less tax withheld PHP 2.00)',
+      '• RC-2 · Shell · PHP 100.00 (receipt PHP 112.00 less tax withheld PHP 2.00 and discount PHP 5.00, so PHP 105.00 was due)',
+    ]);
+    expect(data.amount).toBe('PHP 210.00');
   });
   it('the reversal email names the payment and the reason', async () => {
     const s = sampleFor('payment_reversed');

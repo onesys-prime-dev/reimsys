@@ -75,14 +75,16 @@ export function BatchDetailPage() {
             {b.closed ? <span className="pill s-draft">Closed</span> : <span className="pill s-app">Open</span>}
             <span className="muted">{b.owner ? `${b.owner.name} · ` : ''}{b.count} receipt{b.count === 1 ? '' : 's'} · {batchSpan(b)}</span>
             <span className="amt-big">{money(b.total)}</span>
+            {b.payable.length > 0 && b.payable.some((p) => p.toPay !== p.amount) && <span className="muted" data-testid="batch-to-pay">{money(b.toPay)} to pay</span>}
           </div>
         </div>
         <div className="actionbar">
+          {mine && !b.closed && can('receipt.create') && <Link className="btn pri" to="/receipts/new" data-testid="add-receipt"><Icon name="plus" size={18} />Add receipt</Link>}
           {b.steps.filter((s) => s !== 'pay').map((s) => (b.ready[s] ?? 0) > 0 && <button key={s} className="btn pri" onClick={() => setStep(s as 'check' | 'approve')}><Icon name="check" size={18} />{STEP_BUTTON[s]} {b.ready[s]}</button>)}
           {b.steps.includes('pay') && b.payable.length > 0 && <button className="btn ok" onClick={() => setPaying(true)}><Icon name="wallet" size={18} />Pay {b.payable.length}</button>}
           {b.canClose && <button className="btn" onClick={() => setClosing(true)} data-testid="close-batch"><Icon name="check" size={18} />Close batch</button>}
           {b.canReopen && <button className="btn" onClick={() => setConfirmReopen(true)} data-testid="reopen-batch"><Icon name="undo" size={18} />Reopen</button>}
-          <a className="btn" href={`/api/receipts/export?format=xlsx&batchId=${b.id}`}><Icon name="download" size={18} />Export</a>
+          <a className="btn compact" href={`/api/receipts/export?format=xlsx&batchId=${b.id}`} aria-label="Export" title="Export"><Icon name="download" size={18} /><span>Export</span></a>
         </div>
       </div>
 
@@ -132,7 +134,7 @@ export function BatchDetailPage() {
         <PayDialog
           payee={batchLabel(b)}
           endpoint={`/batches/${b.id}/pay`}
-          lines={[...b.payable].sort((x, y) => x.person.localeCompare(y.person) || x.id - y.id).map((p) => ({ id: p.id, refNo: p.refNo, vendor: p.vendor, amount: p.amount, version: p.version, person: p.person }))}
+          lines={[...b.payable].sort((x, y) => x.person.localeCompare(y.person) || x.id - y.id).map((p) => ({ id: p.id, refNo: p.refNo, vendor: p.vendor, amount: p.amount, toPay: p.toPay, deducted: p.deducted, version: p.version, person: p.person }))}
           onClose={() => setPaying(false)}
           onDone={() => { setPaying(false); refresh(); }}
         />

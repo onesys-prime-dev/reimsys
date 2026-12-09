@@ -84,10 +84,20 @@ dashboardRouter.get('/', async (req, res) => {
   const auth = req.auth!;
   const p = auth.permissions;
   const scope = visibleWhere(auth);
-  const grouped = await prisma.receipt.groupBy({ by: ['status'], where: scope, _count: { _all: true }, _sum: { amount: true } });
+  const grouped = await prisma.receipt.groupBy({ by: ['status'], where: scope, _count: { _all: true }, _sum: { amount: true, paidAmount: true } });
   const counts: Record<string, number> = {};
   const sums: Record<string, number> = {};
-  for (const g of grouped) { counts[g.status] = g._count._all; sums[g.status] = Number(g._sum.amount ?? 0); }
+  // "Paid" is the money that went out, which is less than the receipts when tax was withheld or there was a discount.
+  for (const g of grouped) { counts[g.status] = g._count._all; sums[g.status] = Number((g.status === 'paid' ? g._sum.paidAmount : g._sum.amount) ?? 0); }
+  // Money still to go out is the net: the gross less the discount and the tax withheld.
+  const dueTotal = async (where: Prisma.ReceiptWhereInput) => {
+    const [all, held] = await Promise.all([
+      prisma.receipt.aggregate({ where, _count: { _all: true }, _sum: { amount: true, discountAmount: true } }),
+      prisma.receipt.aggregate({ where: { AND: [where, { withheld: true }] }, _sum: { whtAmount: true } }),
+    ]);
+    const cents = (v: unknown) => Math.round(Number(v ?? 0) * 100);
+    return { count: all._count._all, total: (cents(all._sum.amount) - cents(all._sum.discountAmount) - cents(held._sum.whtAmount)) / 100 };
+  };
 
   let queueWhere: Prisma.ReceiptWhereInput;
   let queueTitle: string;
@@ -103,7 +113,8 @@ dashboardRouter.get('/', async (req, res) => {
   });
   const queueTotal = await prisma.receipt.count({ where: { AND: [scope, queueWhere] } });
   // Approved is not the same as payable: receipts in an open batch wait. The payment tiles count only what can be paid now.
-  const payable = p.has('payment.mark') ? await prisma.receipt.aggregate({ where: { AND: [scope, { status: 'approved' }, payableBatch] }, _count: { _all: true }, _sum: { amount: true } }) : null;
+  const payable = p.has('payment.mark') ? await dueTotal({ AND: [scope, { status: 'approved' }, payableBatch] }) : null;
+  const approvedDue = (await dueTotal({ AND: [scope, { status: 'approved' }] })).total;
   const now = new Date();
   const paidMonth = await prisma.receipt.aggregate({
     where: { AND: [scope, { status: 'paid', paidAt: { gte: new Date(now.getFullYear(), now.getMonth(), 1) } }] },
@@ -120,8 +131,8 @@ dashboardRouter.get('/', async (req, res) => {
   }
   const refs = await prisma.receipt.findMany({ where: { id: { in: activity.filter((a) => a.entityType === 'receipt' && a.entityId).map((a) => Number(a.entityId)) } }, select: { id: true, refNo: true } });
   res.json({
-    counts, sums, queueTitle, queueTotal,
-    payable: payable ? { count: payable._count._all, total: Number(payable._sum.amount ?? 0) } : null,
+    counts, sums, approvedDue, queueTitle, queueTotal,
+    payable,
     paidThisMonth: { count: paidMonth._count._all, total: Number(paidMonth._sum.paidAmount ?? 0) },
     queue: queue.map((r) => ({ ...receiptBrief(r), status: r.status as ReceiptStatus })),
     activity: activity.map((a) => ({ id: a.id, actor: a.actorName, summary: a.summary ?? a.action, receiptId: a.entityType === 'receipt' && a.entityId ? Number(a.entityId) : null, refNo: refs.find((x) => String(x.id) === a.entityId)?.refNo ?? null, createdAt: a.createdAt })),
@@ -129,7 +140,7 @@ dashboardRouter.get('/', async (req, res) => {
   });
 });
 
-/** Potential tax loss and savings. Everyone sees their own receipts; management also sees every employee. All figures are potential, not verified. */
+/** Potential tax loss. Everyone sees their own receipts; management also sees every employee. All figures are potential, not verified. */
 dashboardRouter.get('/tax-impact', async (req, res) => {
   const auth = req.auth!;
   const all = seesEveryone(auth);

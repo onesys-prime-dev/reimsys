@@ -1,11 +1,11 @@
 import PDFDocument from 'pdfkit';
-import { cut, classificationText } from '@reimsys/shared';
+import { cut, classificationText, deductionsText } from '@reimsys/shared';
 import { config } from '../config.js';
 import { prisma } from '../db.js';
 import { registerJob } from './jobs.js';
 import { drawLogo } from './logo.js';
 import { saveFile } from './storage.js';
-import { typeLabel } from './receipts.js';
+import { deducted, toPay, typeLabel } from './receipts.js';
 
 const php = (n: number | string) => 'PHP ' + Number(n).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmtDate = (d: Date | null) => (d ? d.toLocaleDateString('en-PH', { year: 'numeric', month: 'long', day: 'numeric' }) : '-');
@@ -60,8 +60,12 @@ export async function buildReimbursementPdf(receiptId: number) {
   if (r.birInvoice && r.invoiceUnderCompany !== null) row('Invoice under the company', r.invoiceUnderCompany ? 'Yes' : 'No');
   if (r.classification) row('Classification', classificationText(r.classification, r.classificationOther));
   if (r.reasonForSpending) row('Reason for spending', r.reasonForSpending);
+  const net = toPay(r);
+  const off = deductionsText(deducted(r), php);
   if (r.birInvoice) {
-    row('VAT', r.vatType === 'vatable' ? 'Vatable' : r.vatType === 'non_vatable' ? 'Non-vatable' : '-');
+    // With something taken off, the big figure below is the net amount, so the gross is listed here.
+    if (off) row('Invoice gross amount', php(Number(r.amount)));
+    row('VAT',r.vatType === 'vatable' ? 'Vatable' : r.vatType === 'non_vatable' ? 'Non-vatable' : '-');
     row('Vatable amount', money(r.vatableAmount));
     row('VAT amount', money(r.vatAmount));
     row('VAT-exempt amount', money(r.vatExemptAmount));
@@ -73,8 +77,12 @@ export async function buildReimbursementPdf(receiptId: number) {
   row('Evidence files', String(r.evidence.length));
   doc.moveTo(L, y).lineTo(L + W, y).strokeColor('#d6dfe2').stroke();
   y += 14;
-  doc.font('Helvetica').fontSize(9).fillColor('#546770').text('INVOICE GROSS AMOUNT APPROVED FOR REIMBURSEMENT', L, y);
-  doc.font('Helvetica-Bold').fontSize(22).fillColor('#12232b').text(php(Number(r.amount)), L, y + 13);
+  doc.font('Helvetica').fontSize(9).fillColor('#546770').text(`${off ? 'NET' : 'INVOICE GROSS'} AMOUNT APPROVED FOR REIMBURSEMENT`, L, y);
+  doc.font('Helvetica-Bold').fontSize(22).fillColor('#12232b').text(php(net), L, y + 13);
+  if (off) {
+    doc.font('Helvetica').fontSize(9).fillColor('#546770').text(`Invoice gross ${php(Number(r.amount))} less ${off}`, L, y + 40);
+    y += 14;
+  }
   y += 52;
 
   doc.font('Helvetica-Bold').fontSize(11).fillColor('#12232b').text('Workflow', L, y);
@@ -97,6 +105,25 @@ export async function buildReimbursementPdf(receiptId: number) {
   doc.page.margins.bottom = 0;
   doc.font('Helvetica').fontSize(8).fillColor('#8a9aa1').text(`Generated ${new Date().toLocaleString('en-PH')} by ${config.orgName}`, L, 790, { width: W, align: 'center', lineBreak: false });
   return toBuffer(doc);
+}
+
+/**
+ * Documents made before the net amount was paid name the gross as approved. Once, at the first start with this code, those of receipts
+ * still waiting to be paid are made again. Paid receipts keep theirs: it shows what was paid then. Returns how many were queued.
+ */
+export async function remakeDocumentsForNet(): Promise<number> {
+  const key = 'documents-net-amount';
+  if (await prisma.sequence.findUnique({ where: { key } })) return 0;
+  const waiting = await prisma.receipt.findMany({
+    where: { status: 'approved', document: { isNot: null }, OR: [{ discountAmount: { gt: 0 } }, { withheld: true, whtAmount: { gt: 0 } }] },
+    select: { id: true },
+  });
+  // The mark and the jobs are saved together, so a stop in between cannot leave some documents out.
+  await prisma.$transaction([
+    prisma.sequence.create({ data: { key, value: waiting.length } }),
+    prisma.job.createMany({ data: waiting.map((r) => ({ type: 'document', payload: JSON.stringify({ receiptId: r.id }) })) }),
+  ]);
+  return waiting.length;
 }
 
 registerJob('document', async ({ receiptId }: { receiptId: number }) => {

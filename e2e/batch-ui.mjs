@@ -86,6 +86,10 @@ await ana.waitForSelector('[data-testid=my-batch]');
 ok('shows the open batch, its count and total, and Close', (await card(ana).innerText()).includes(b.code) && /1 receipt · ₱150\.00/.test(await card(ana).innerText()) && (await ana.locator('[data-testid=close-batch]').count()) === 1);
 ok('and lists it', await sees(ana, `[data-testid=batch-row]:has-text("${b.code}")`));
 await shot(ana, 'my-batch');
+await ana.goto(`/batches/${b.id}`);
+ok('the batch page offers its owner "Add receipt"', await sees(ana, '[data-testid=add-receipt]'));
+await ana.click('[data-testid=add-receipt]');
+ok('and it opens a new receipt', await sees(ana, '[data-testid=batch-question]') && ana.url().endsWith('/receipts/new'));
 
 console.log('\nAn older receipt');
 await ana.goto('/receipts/new');
@@ -148,6 +152,7 @@ await liza.goto(`/batches/${b.id}`);
 await liza.click('button:has-text("Check 2")');
 await liza.click('.modal button.pri:has-text("Check")');
 ok('the Checker checks them together', await toastSays(liza, /2 receipts checked/));
+ok("nobody else is offered to add to a Med Ref's batch", (await liza.locator('[data-testid=add-receipt]').count()) === 0);
 for (const id of [first.id, oldId]) await view(U.paolo, await receipt(id));
 const paolo = await open('paolo.v@example.com');
 await paolo.goto(`/batches/${b.id}`);
@@ -189,6 +194,10 @@ await rica.goto(`/batches/${b.id}`);
 ok('and the batch page offers Pay 2', await sees(rica, '.actionbar button:has-text("Pay 2")'));
 await boss.goto(`/batches/${b.id}`);
 ok('an Admin is offered Reopen', await sees(boss, '[data-testid=reopen-batch]'));
+await ana.goto(`/batches/${b.id}`);
+await ana.waitForSelector('.dh h1');
+ok('a closed batch offers no "Add receipt"', (await ana.locator('[data-testid=add-receipt]').count()) === 0);
+await ana.goto('/batches');
 
 console.log('\nOpen button, and a receipt page that opens a batch');
 await ana.click('[data-testid=open-batch]');
@@ -213,6 +222,18 @@ for (const scheme of ['light', 'dark']) {
   await phone.waitForSelector('[data-testid=batch-row]');
   ok(`${scheme}: My batch fits`, await noSideScroll(phone));
   await shot(phone, `phone-${scheme}-mybatch`);
+  for (const width of [390, 360]) {
+    await phone.setViewportSize({ width, height: 800 });
+    await phone.goto(`/batches/${(await mine()).id}`);
+    await phone.waitForSelector('[data-testid=add-receipt]');
+    const boxes = await phone.locator('.actionbar .btn').evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.width), e.scrollWidth <= e.clientWidth + 1]; }));
+    ok(`${scheme}: the batch page fits at ${width}, its three buttons in one row with nothing cut off`, (await noSideScroll(phone)) && boxes.length === 3 && new Set(boxes.map((x) => x[0])).size === 1 && boxes.every((x) => x[1] >= 44 && x[2]), JSON.stringify(boxes));
+    await phone.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const clear = await phone.evaluate(() => document.querySelector('.actionbar').getBoundingClientRect().top - document.querySelector('.page .tcard').getBoundingClientRect().bottom);
+    ok(`${scheme}: at ${width} the bar does not cover the end of the list`, clear >= 0, String(clear));
+    await shot(phone, `phone-${scheme}-batch-${width}`);
+  }
+  await phone.setViewportSize({ width: 390, height: 844 });
   await phone.goto(`/receipts/${stale.id}`);
   await phone.waitForSelector('[data-testid=ask-accept]');
   ok(`${scheme}: a blocked receipt fits`, await noSideScroll(phone));

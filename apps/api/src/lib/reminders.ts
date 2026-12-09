@@ -6,6 +6,7 @@ import { payableSince, waitsForClose } from './batches.js';
 import { queueEmail } from './email.js';
 import { renderEmail } from './emailTemplates.js';
 import { notify } from './notify.js';
+import { PAY_FIELDS, toPay } from './receipts.js';
 import { scheduleDecision } from '@reimsys/shared';
 const DAY = 86_400_000;
 
@@ -19,7 +20,7 @@ async function overdue(now: Date): Promise<(Waiting & { stage: ReminderStage; da
   const rules = getSettings();
   const rows = await prisma.receipt.findMany({
     where: { status: { in: ['submitted', 'checked', 'approved', 'returned'] } },
-    select: { id: true, refNo: true, payee: true, amount: true, status: true, encoderId: true, checkedById: true, decidedById: true, submittedAt: true, checkedAt: true, decidedAt: true, updatedAt: true, batch: { select: { closedAt: true } } },
+    select: { id: true, refNo: true, payee: true, status: true, encoderId: true, checkedById: true, decidedById: true, submittedAt: true, checkedAt: true, decidedAt: true, updatedAt: true, batch: { select: { closedAt: true } }, ...PAY_FIELDS },
     orderBy: { id: 'asc' },
   });
   const out: (Waiting & { stage: ReminderStage; days: number })[] = [];
@@ -30,7 +31,8 @@ async function overdue(now: Date): Promise<(Waiting & { stage: ReminderStage; da
     const since = stage === 'pay' ? payableSince(r.decidedAt ?? r.updatedAt, r.batch) : (stage === 'check' ? r.submittedAt : stage === 'decide' ? r.checkedAt : r.updatedAt) ?? r.updatedAt;
     const days = (now.getTime() - since.getTime()) / DAY;
     const due = whoToRemind(r.status, days, rules);
-    if (due) out.push({ id: r.id, refNo: r.refNo, payee: r.payee, amount: Number(r.amount), status: r.status, since, encoderId: r.encoderId, checkedById: r.checkedById, decidedById: r.decidedById, stage: due, days: Math.floor(days) });
+    // Waiting to be paid: the amount to pay. Earlier steps: the receipt amount.
+    if (due) out.push({ id: r.id, refNo: r.refNo, payee: r.payee, amount: stage === 'pay' ? toPay(r) : Number(r.amount), status: r.status, since, encoderId: r.encoderId, checkedById: r.checkedById, decidedById: r.decidedById, stage: due, days: Math.floor(days) });
   }
   return out;
 }

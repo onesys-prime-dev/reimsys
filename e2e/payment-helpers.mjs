@@ -86,7 +86,7 @@ export async function pay(c, receipts, o = {}) {
   const f = new FormData();
   f.append('method', o.method ?? 'Bank transfer');
   f.append('paidOn', o.paidOn ?? today());
-  f.append('lines', JSON.stringify(receipts.map((r) => ({ receiptId: r.id, version: r.version, amount: o.amounts?.[r.id] ?? r.amount, shortReason: o.reasons?.[r.id] ?? null }))));
+  f.append('lines', JSON.stringify(receipts.map((r) => ({ receiptId: r.id, version: r.version, amount: o.amounts?.[r.id] ?? r.toPay, shortReason: o.reasons?.[r.id] ?? null }))));
   if (!o.noProof) f.append('proof', new Blob([o.proof ?? Buffer.concat([PNG, Buffer.from('proof' + Math.random())])], { type: o.proofType ?? 'image/png' }), o.proofName ?? 'proof.png');
   const res = await fetch(`${B}/payments`, { method: 'POST', headers: H(c, false), body: f });
   return { s: res.status, d: await res.json().catch(() => null) };

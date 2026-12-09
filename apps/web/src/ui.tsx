@@ -43,7 +43,10 @@ export function Icon({ name, size = 20 }: { name: keyof typeof PATHS | string; s
 /* ---------- avatar ---------- */
 export function Avatar({ name, userId, hasPhoto, size = 34, version, photoV }: { name: string; userId: number; hasPhoto?: boolean; size?: number; version?: number; photoV?: number | null }) {
   const style = { width: size, height: size, fontSize: size > 50 ? '1.4rem' : size < 32 ? '.7rem' : '.8rem' };
-  if (hasPhoto) return <img className="av" style={{ ...style, objectFit: 'cover' }} src={`/api/users/${userId}/photo?v=${photoV ?? 0}.${version ?? 0}`} alt="" />;
+  const src = hasPhoto ? `/api/users/${userId}/photo?v=${photoV ?? 0}.${version ?? 0}` : null;
+  // A picture that cannot be loaded gives way to the initials, not to the browser's broken-picture sign.
+  const [failed, setFailed] = useState<string | null>(null);
+  if (src && failed !== src) return <img className="av" style={{ ...style, objectFit: 'cover' }} src={src} alt="" onError={() => setFailed(src)} />;
   return <span className="av" style={style}>{initials(name)}</span>;
 }
 
@@ -101,8 +104,7 @@ export const Field = ({ label, hint, error, children, className = '', guide, req
   const body = (
     <label className={`f ${guide ? '' : className}`}>
       <span>{label}{required && <i className="req" aria-hidden="true"> *</i>} {hint && <span className="hint">{hint}</span>}</span>
-      {children}
-      {error && <span className="err">{error}</span>}
+      <div className="f-ctl">{children}{error && <span className="err">{error}</span>}</div>
     </label>
   );
   return guide ? <div className={`fwrap ${className}`}>{body}<span className="fg-slot">{guide}</span></div> : body;

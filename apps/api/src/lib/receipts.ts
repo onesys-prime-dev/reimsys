@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import { amountTerm, dateTerm, labelMatches, likeSafe, searchTerms, availableActions, canEditReceipt, receiptWarnings, taxImpact, incompleteReasons, parseIssues, TRANSACTION_LABEL, CLASSIFICATION_LABEL, type ReceiptStatus } from '@reimsys/shared';
+import { amountToPay, deductionsOf, deductionsText, amountTerm, dateTerm, labelMatches, likeSafe, searchTerms, availableActions, canEditReceipt, receiptWarnings, taxImpact, incompleteReasons, parseIssues, TRANSACTION_LABEL, CLASSIFICATION_LABEL, type ReceiptStatus } from '@reimsys/shared';
 import { prisma } from '../db.js';
 import { forbidden, notFound } from './errors.js';
 import { getSettings } from './appSettings.js';
@@ -51,6 +51,20 @@ export function receiptForm(r: ReceiptRow) {
   };
 }
 
+/** What a query has to load to work out what is paid. */
+export const PAY_FIELDS = { amount: true, discountAmount: true, withheld: true, whtAmount: true } as const;
+type PayFields = { amount: { toString(): string }; discountAmount: { toString(): string } | null; withheld: boolean | null; whtAmount: { toString(): string } | null };
+const figures = (r: PayFields) => ({ amount: Number(r.amount), discountAmount: Number(r.discountAmount ?? 0), withheld: r.withheld, whtAmount: Number(r.whtAmount ?? 0) });
+/** What Accounting pays for this receipt: the gross amount less the tax withheld and the discount. */
+export const toPay = (r: PayFields) => amountToPay(figures(r));
+export const deducted = (r: PayFields) => deductionsOf(figures(r));
+const php = (n: number) => 'PHP ' + n.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** The amount in a message to Accounting: what to pay, and why it is less than the receipt. */
+export function dueText(r: PayFields) {
+  const off = deductionsText(deducted(r), php);
+  return off ? `${php(toPay(r))} (receipt ${php(Number(r.amount))} less ${off})` : php(toPay(r));
+}
+
 export function receiptBrief(r: ReceiptRow) {
   return {
     id: r.id,
@@ -60,6 +74,8 @@ export function receiptBrief(r: ReceiptRow) {
     payee: r.payee,
     receiptDate: dateOnly(r.receiptDate),
     amount: Number(r.amount),
+    toPay: toPay(r),
+    deducted: deducted(r),
     invoiceNo: r.invoiceNo,
     transactionType: r.transactionType,
     birInvoice: r.birInvoice,
@@ -118,8 +134,8 @@ export async function receiptDetail(auth: AuthContext, r: ReceiptRow) {
     description: r.description,
     form: receiptForm(r),
     warnings: receiptWarnings({ birInvoice: r.birInvoice, amount: Number(r.amount), vendorTin: r.vendorTin, vatType: r.vatType, vatableAmount: dec(r.vatableAmount), vatAmount: dec(r.vatAmount), vatExemptAmount: dec(r.vatExemptAmount), withheld: r.withheld, whtRate: dec(r.whtRate), whtAmount: dec(r.whtAmount) }, getSettings()),
-    impact: taxImpact({ birInvoice: r.birInvoice, amount: Number(r.amount), vatableAmount: dec(r.vatableAmount), vatAmount: dec(r.vatAmount), vatExemptAmount: dec(r.vatExemptAmount), withheld: r.withheld, whtRate: dec(r.whtRate) }, getSettings()),
-    incompleteReasons: incompleteReasons({ birInvoice: r.birInvoice, invoiceNo: r.invoiceNo, vendorAddress: r.vendorAddress, vendorTin: r.vendorTin, vatType: r.vatType, vatableAmount: dec(r.vatableAmount), vatAmount: dec(r.vatAmount), withheld: r.withheld }, getSettings()),
+    impact: taxImpact({ birInvoice: r.birInvoice, amount: Number(r.amount), vatableAmount: dec(r.vatableAmount), vatAmount: dec(r.vatAmount), vatExemptAmount: dec(r.vatExemptAmount), withheld: r.withheld, whtRate: dec(r.whtRate), transactionType: r.transactionType }, getSettings()),
+    incompleteReasons: incompleteReasons({ birInvoice: r.birInvoice, invoiceNo: r.invoiceNo, vendorAddress: r.vendorAddress, vendorTin: r.vendorTin, vatType: r.vatType, vatableAmount: dec(r.vatableAmount), vatAmount: dec(r.vatAmount), withheld: r.withheld, transactionType: r.transactionType }, getSettings()),
     checkedBy: name(r.checkedById), checkedAt: r.checkedAt, checkNote: r.checkNote,
     decidedBy: name(r.decidedById), decidedAt: r.decidedAt, decisionNote: r.decisionNote,
     lastNote: r.lastNote,

@@ -46,6 +46,8 @@ export const isCompleteTin = (s: string | null | undefined) => /^\d{3}-\d{3}-\d{
 export interface ImpactInput {
   birInvoice?: boolean | null; amount: number; vatableAmount?: number | null; vatAmount?: number | null; vatExemptAmount?: number | null;
   withheld?: boolean | null; whtRate?: number | null;
+  /** A product is always answered No, so No costs nothing there: no potential loss is shown for it. */
+  transactionType?: string | null;
 }
 
 export interface TaxImpact {
@@ -59,16 +61,14 @@ export interface TaxImpact {
   ifYes: number;
   /** Tax withheld if the answer is No: the rate on the gross amount. */
   ifNo: number;
-  /** The difference between the two. Money that could be lost by answering No, or saved by answering Yes. */
+  /** The difference between the two: the rate on the VAT. Money that could be lost by answering No. Answering Yes loses nothing, so nothing is "saved". */
   difference: number;
   /** What answering No may cost. Zero unless the answer is No. */
   potentialLoss: number;
-  /** What answering Yes may save compared with No. Zero unless the answer is Yes. */
-  potentialSavings: number;
 }
 
 const none = (rate: number, source: 'entered' | 'default', gross: number): TaxImpact =>
-  ({ computable: false, rate, rateSource: source, net: 0, gross, ifYes: 0, ifNo: 0, difference: 0, potentialLoss: 0, potentialSavings: 0 });
+  ({ computable: false, rate, rateSource: source, net: 0, gross, ifYes: 0, ifNo: 0, difference: 0, potentialLoss: 0 });
 
 /**
  * Yes: the withholding tax is worked out on the net amount (the vatable and VAT-exempt amounts, without VAT). No: on the gross amount.
@@ -88,22 +88,45 @@ export function taxImpact(f: ImpactInput, rules: AppSettings = DEFAULT_SETTINGS)
   const difference = Math.max(0, round2(ifNo - ifYes));
   return {
     computable: true, rate, rateSource: source, net, gross, ifYes, ifNo, difference,
-    potentialLoss: f.withheld === false ? difference : 0,
-    potentialSavings: f.withheld === true ? difference : 0,
+    potentialLoss: f.withheld === false && f.transactionType !== 'product' ? difference : 0,
   };
 }
+
+/* ---------- the net amount: what is reimbursed ---------- */
+export interface NetInput { amount: number; discountAmount?: number | null; withheld?: boolean | null; whtAmount?: number | null }
+
+/** What is taken off the invoice gross amount. Withholding counts only when "Tax withheld?" is Yes. */
+export const deductionsOf = (f: NetInput) => ({ tax: f.withheld === true ? Number(f.whtAmount ?? 0) : 0, discount: Number(f.discountAmount ?? 0) });
+
+/**
+ * What is left of the invoice gross amount after the tax withheld and the discount. Worked out when needed, never stored.
+ * Null while "Tax withheld?" is Yes and the withholding amount is not in yet. (Not the `net` of taxImpact, which is the amount without VAT.)
+ */
+export function netAmount(f: NetInput): number | null {
+  if (f.withheld === true && (f.whtAmount === null || f.whtAmount === undefined)) return null;
+  const off = deductionsOf(f);
+  return round2(f.amount - off.tax - off.discount);
+}
+
+/** What Accounting pays for a saved receipt: the net amount. A withholding amount that was never entered takes nothing off. */
+export const amountToPay = (f: NetInput) => netAmount({ ...f, whtAmount: f.whtAmount ?? 0 })!;
+
+/** "tax withheld ₱2.00 and discount ₱5.00", or empty when nothing is taken off. */
+export const deductionsText = (off: { tax: number; discount: number }, money: (n: number) => string) =>
+  [off.tax > 0 ? `tax withheld ${money(off.tax)}` : '', off.discount > 0 ? `discount ${money(off.discount)}` : ''].filter(Boolean).join(' and ');
 
 /* ---------- incomplete receipts ---------- */
 export interface CompletenessInput {
   birInvoice?: boolean | null; invoiceNo?: string | null; vendorAddress?: string | null; vendorTin?: string | null;
-  vatType?: string | null; vatableAmount?: number | null; vatAmount?: number | null; withheld?: boolean | null;
+  vatType?: string | null; vatableAmount?: number | null; vatAmount?: number | null; withheld?: boolean | null; transactionType?: string | null;
 }
 
 /** Why a receipt counts as incomplete. Answering No to "Tax withheld?" counts, and so does a missing invoice detail. Empty when it is complete. */
 export function incompleteReasons(f: CompletenessInput, rules: AppSettings = DEFAULT_SETTINGS): string[] {
   if (f.birInvoice !== true) return [];
   const out: string[] = [];
-  if (rules.askWithholding && f.withheld === false) out.push('Tax withheld answered No');
+  // On a product No is the required answer, so it is not a problem there.
+  if (rules.askWithholding && f.withheld === false && f.transactionType !== 'product') out.push('Tax withheld answered No');
   if (!f.invoiceNo) out.push('Invoice no. missing');
   if (!f.vendorAddress) out.push('Vendor address missing');
   if (!f.vendorTin) out.push('Vendor TIN missing');
@@ -160,11 +183,30 @@ export function vatChecks(f: VatCheckInput, rules: AppSettings = DEFAULT_SETTING
   if (f.vatType === 'non_vatable' && vat !== null && vat !== 0) {
     out.push({ field: 'vatAmount', level: ordinary, message: 'The invoice is marked non-vatable, but a VAT amount was entered.' });
   }
+  // One centavo out passes (printed invoices round), but is worth another look at the invoice, as with 11.99 typed for 12.00. Never a stop.
+  if (vatable !== null && vat !== null && !out.some((c) => c.total || c.field === 'vatAmount')) {
+    const centavoOut = (a: number, b: number) => Math.abs(Math.round(round2(a) * 100) - Math.round(round2(b) * 100)) === 1;
+    const usual = round2(vatable * rules.vatRate / 100);
+    if (f.vatType === 'vatable' && centavoOut(usual, vat)) {
+      out.push({ field: 'vatAmount', level: 'warn', message: `${rules.vatRate}% of ${vatable.toFixed(2)} is ${usual.toFixed(2)}, but ${vat.toFixed(2)} was entered. Check the VAT printed on the invoice.` });
+    } else if (centavoOut(vatable + vat + exempt, f.amount)) {
+      out.push({ field: 'vatableAmount', level: 'warn', message: `The amounts add up to ${(vatable + vat + exempt).toFixed(2)}, but the gross amount is ${f.amount.toFixed(2)}. Check them against the invoice.` });
+    }
+  }
   if (f.withheld === true && rules.askWithholding && rate !== null && wht !== null) {
     const base = vatable === null ? f.amount : vatable + exempt;
     if (!close(base * rate / 100, wht)) {
       out.push({ field: 'whtAmount', level: 'error', message: `${rate}% of ${base.toFixed(2)} is ${(base * rate / 100).toFixed(2)}, but a withholding amount of ${wht.toFixed(2)} was entered.` });
     }
+  }
+  // Yes with nothing withheld takes nothing off and shows no loss, the same as No but without being counted: ask for a second look. Never a stop.
+  if (f.withheld === true && rules.askWithholding && (rate === 0 || wht === 0)) {
+    out.push({ field: 'whtAmount', level: 'warn', message: 'Tax withheld is Yes, but the withholding rate or amount is 0. Check the rate and amount you entered.' });
+  } else if (f.withheld === true && rules.askWithholding && rate !== null && rate > 0 && Math.abs(rate - rules.vatRate) < 1e-9) {
+    // 12% is the VAT rate, not a withholding rate: the VAT was probably typed in the withholding boxes.
+    out.push({ field: 'whtAmount', level: 'warn', message: `${rate}% is the VAT rate, not a withholding rate. Check that the withholding boxes do not hold the VAT.` });
+  } else if (f.withheld === true && rules.askWithholding && wht !== null && wht > 0 && vat !== null && vat > 0 && close(wht, vat)) {
+    out.push({ field: 'whtAmount', level: 'warn', message: 'The tax withheld is the same as the VAT amount. Check that the VAT was not typed as the withholding amount.' });
   }
   return out;
 }
