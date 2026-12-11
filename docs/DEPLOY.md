@@ -4,7 +4,7 @@ One Linux server runs everything: Node (API + built web app), MySQL, Nginx for H
 
 ## 1. Server prerequisites
 
-- Node.js 20 or newer, pnpm (`npm i -g pnpm`)
+- Node.js 24 (the version in `.nvmrc`; CI builds and tests on it), pnpm (`npm i -g pnpm`)
 - MySQL 8 or MariaDB 10.4+
 - Nginx with a TLS certificate (Let's Encrypt is fine)
 - An SMTP account for outgoing mail
@@ -72,10 +72,40 @@ Use `DATABASE_URL` with the migrate user only when running migrations; the runni
 npm i -g pm2
 cd /srv/reimsys/apps/api
 pm2 start dist/server.js --name reimsys
-pm2 save && pm2 startup
+pm2 save
 ```
 
 The API process also serves the built web app and runs the background worker (emails, PDFs, reports). Run exactly one instance.
+
+### Start PM2 when the server boots
+
+Without this, every server restart (including ones the hosting provider does for maintenance) leaves the site answering 502 until someone runs `pm2 resurrect` by hand. Each deploy runs `pm2 save` and warns when this is missing.
+
+As root, where `<user>` is the account that runs the app (with nvm, PM2 lives under that user's `~/.nvm`):
+
+```bash
+env PATH=$PATH:/home/<user>/.nvm/versions/node/<version>/bin \
+  /home/<user>/.nvm/versions/node/<version>/lib/node_modules/pm2/bin/pm2 \
+  startup systemd -u <user> --hp /home/<user>
+```
+
+That service points at one Node install. So that it keeps working after `nvm install` of a newer Node or a PM2 upgrade, make it load nvm's default Node instead:
+
+```bash
+mkdir -p /etc/systemd/system/pm2-<user>.service.d
+cat > /etc/systemd/system/pm2-<user>.service.d/nvm.conf <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/bin/bash -c '. /home/<user>/.nvm/nvm.sh && exec pm2 resurrect'
+ExecReload=
+ExecReload=/bin/bash -c '. /home/<user>/.nvm/nvm.sh && exec pm2 reload all'
+ExecStop=
+ExecStop=/bin/bash -c '. /home/<user>/.nvm/nvm.sh && exec pm2 kill'
+EOF
+systemctl daemon-reload
+```
+
+Check it without rebooting (the site is down for a few seconds): as `<user>` run `pm2 kill`, then as root `systemctl start pm2-<user>` and `systemctl status pm2-<user>` (it should say `active (running)`), and `pm2 list` as `<user>` should show the app online.
 
 ## 5. Nginx
 
@@ -217,7 +247,7 @@ Everyone sees the privacy notice once after signing in (after choosing a passwor
 ## Go-live runbook (Linux server)
 Do these in order. Step 9 is the gate: it must report no blockers.
 
-1. Server: Node 20+, pnpm, MariaDB/MySQL, Nginx, a DNS name and a certificate (`certbot --nginx`).
+1. Server: Node 24 (`.nvmrc`), pnpm, MariaDB/MySQL, Nginx, a DNS name and a certificate (`certbot --nginx`).
 2. Database and users: section 2, then `docs/db-grants.sql`, or on one machine `node scripts/setup-db-users.mjs --yes`. Give the MySQL `root` account a password (`mysql_secure_installation`).
 3. Build and configure: section 3. Set `NODE_ENV=production`, the real `WEB_ORIGIN`, `STORAGE_DIR` outside the code folder, SMTP and `MAIL_FROM`. Add `BACKUP_COPY_TO=/mnt/offsite` (another disk, a mounted network or cloud-synced folder).
 4. Migrate with the full-rights login, seed with `SEED_DEMO=false`, create the first admin with `admin:create`.
