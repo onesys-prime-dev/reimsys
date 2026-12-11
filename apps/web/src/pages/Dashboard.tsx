@@ -28,7 +28,7 @@ const BLURB: Record<string, string> = {
   check: 'Verify receipts and evidence, oldest first.',
   decide: 'Only checked records reach you.',
   pay: 'Record payments for approved reimbursements.',
-  admin: 'A read-only view of the whole system.',
+  admin: 'An overview of the whole system.',
 };
 
 /** Batches with receipts waiting for this person (to pay: closed ones). Shown only when there are some. */
@@ -94,7 +94,7 @@ export function DashboardPage() {
       { label: 'Waiting for review', value: n('submitted', 'checked'), to: '/receipts', alert: true },
       { label: 'All receipts', value: Object.values(c).reduce((a, b) => a + b, 0), to: '/receipts' },
       { label: 'Active users', value: users.data ? users.data.users.filter((u) => u.isActive).length : '–', to: '/access' },
-      { label: 'Approved total (incl. paid)', value: money((d.data?.sums.approved ?? 0) + (d.data?.sums.paid ?? 0)), to: '/receipts' },
+      { label: 'Approved total (incl. paid)', value: money((d.data?.approvedDue ?? 0) + (d.data?.sums.paid ?? 0)), to: '/receipts' },
     ];
 
   return (

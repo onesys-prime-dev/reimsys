@@ -551,6 +551,9 @@ h1{font-size:1.75rem}
 .side{padding:20px 14px}
 .side .nav a{border-radius:10px}
 .top{padding:12px 32px}
+/* On a phone the title shares the bar with five controls: give it the room. */
+@media(max-width:820px){.top{padding:10px 16px;gap:8px}}
+@media(max-width:520px){.top{gap:6px}.top .iconbtn{width:36px;height:36px}.top .t{font-size:1rem}}
 .empty{padding:48px 20px}
 input,select,textarea{border-radius:10px}
 ::selection{background:var(--accent-soft)}

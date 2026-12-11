@@ -81,6 +81,7 @@ try {
   console.log('\nThe daily emails');
   const anaId = (await call(U.admin, 'GET', '/users?q=ana.reyes')).d.users?.[0]?.id ?? (await call(U.admin, 'GET', '/users?q=ana.reyes')).d.items?.[0]?.id;
   await mine('Mail W ', 99);
+  await makeDraft(U, 'ana', 'Mail draft ' + stamp, 55); // the daily summary is sent only when something waits for the person
   await call(U.admin, 'POST', '/email-log/digest-now', { userId: anaId });
   const digest = await arrives((m) => to(m).includes('ana.reyes') && /daily summary/.test(m.subject));
   const sched = await call(U.admin, 'POST', '/email-schedules', { name: 'All emails ' + stamp, steps: ['check'], minDays: 0, roleIds: [], userIds: [(await call(U.admin, 'GET', '/email-schedules/choices')).d.people.find((p) => p.name === 'Liza Santos').id], intervalMinutes: 60, startTime: '00:00', endTime: '23:59', days: [0, 1, 2, 3, 4, 5, 6], timeZone: 'Asia/Manila' });

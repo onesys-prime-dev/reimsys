@@ -2,7 +2,7 @@
 // Needs the API (4000) and web app (5173). Usage: node e2e/email-schedules.mjs
 import { chromium } from 'playwright';
 import { execFileSync } from 'node:child_process';
-import { call, loginAll, login, makeDraft, B, H } from './payment-helpers.mjs';
+import { call, closeBatch, loginAll, login, makeDraft, B, H } from './payment-helpers.mjs';
 
 const U = await loginAll();
 const boss = await login('manager@example.com');
@@ -46,6 +46,7 @@ try {
   const mk = async (name, amt) => step(U.ana, await makeDraft(U, 'ana', name, amt), 'submit');
   const toCheck = await mk('Sched check ' + stamp, 111);   // waiting to be checked, Ana's own
   const toPay = await (async () => { let r = await mk('Sched pay ' + stamp, 222); await look(U.liza, r); r = await step(U.liza, r, 'check'); await look(U.paolo, r); return step(U.paolo, r, 'approve'); })();
+  await closeBatch(U, 'ana'); // nothing is waiting to be paid while its batch is open
   const prev = (await call(U.admin, 'POST', `/email-schedules/${sid}/preview`, {})).d;
   const me = prev.wouldSend.find((w) => w.id === bossId);
   ok('the preview says the Admin would be emailed about both', me && me.receipts >= 2, JSON.stringify(prev).slice(0, 300));

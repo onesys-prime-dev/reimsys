@@ -84,6 +84,12 @@ sql(`UPDATE receipt SET discountAmount = amount WHERE id = ${old.id}`);
 const oldSent = (await act(U.ana, old, 'submit')).res;
 ok('an older draft with nothing left to pay cannot be submitted', oldSent.s === 400 && oldSent.d.error.code === 'NOTHING_TO_PAY');
 await call(U.ana, 'DELETE', `/receipts/${old.id}`);
+// The same for the tax rule: a draft saved before it, answered No on a service, cannot be sent as it is.
+const preRule = await make('Before the tax rule', { ...wilson, transactionType: 'product', withheld: false, whtRate: null, whtAmount: null });
+sql(`UPDATE receipt SET transactionType = 'service' WHERE id = ${preRule.id}`);
+const preSent = (await act(U.ana, preRule, 'submit')).res;
+ok('an older draft answered No on a service cannot be submitted, and says why', preSent.s === 400 && preSent.d.error.code === 'WITHHOLDING_MISMATCH' && /must be Yes/.test(preSent.d.error.message));
+await call(U.ana, 'DELETE', `/receipts/${preRule.id}`);
 
 /* ---- receipts: tax withheld, tax and discount, nothing taken off; then one decided after the batch is closed ---- */
 const a = await approve(await make('Wilson', wilson));

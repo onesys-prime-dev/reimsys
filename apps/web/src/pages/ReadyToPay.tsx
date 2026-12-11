@@ -53,7 +53,7 @@ export function ReadyToPayPage() {
         {q.data && <div className="muted" style={{ textAlign: 'right' }}><b style={{ display: 'block', fontSize: '1.3rem', color: 'var(--ink)' }}>{money(q.data.totals.total)}</b>{q.data.totals.count} receipt{q.data.totals.count === 1 ? '' : 's'}</div>}
       </div>
       <ExportPayments />
-      {(q.data?.waitingForClose ?? 0) > 0 && <div className="callout" data-testid="waiting-for-close"><Icon name="info" /><div><b>{q.data!.waitingForClose} approved receipt{q.data!.waitingForClose === 1 ? ' is' : 's are'} not here yet</b><span>Their batches are still open. They appear when each Med Ref closes theirs.</span></div></div>}
+      {(q.data?.waitingForClose ?? 0) > 0 && <div className="callout" data-testid="waiting-for-close"><Icon name="info" /><div><b>{q.data!.waitingForClose} approved receipt{q.data!.waitingForClose === 1 ? ' is' : 's are'} not here yet</b><span>{q.data!.waitingForClose === 1 ? 'Its batch is still open. It appears when the Med Ref closes it.' : 'Their batches are still open. They appear when each Med Ref closes theirs.'}</span></div></div>}
       {(q.data?.batches.length ?? 0) > 0 && (
         <section className="card" style={{ marginBottom: 16 }} aria-label="Batches to pay">
           <div className="card-h"><h2>Batches</h2><small>Closed batches with approved receipts: pay all of one at once</small></div>

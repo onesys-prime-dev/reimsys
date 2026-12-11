@@ -4,7 +4,7 @@ import rateLimit from 'express-rate-limit';
 import ExcelJS from 'exceljs';
 import type { Prisma } from '@prisma/client';
 import {
-  cut, EVIDENCE_MAX_BYTES, EVIDENCE_MAX_FILES, TRANSITIONS, actionBodySchema, listQuerySchema, makeReceiptSchema, vatChecks, isCompleteTin,
+  cut, EVIDENCE_MAX_BYTES, EVIDENCE_MAX_FILES, TRANSITIONS, actionBodySchema, listQuerySchema, makeReceiptSchema, vatChecks, isCompleteTin, withholdingMismatch,
   type ReceiptAction, type ReceiptStatus, canEditReceipt, transitionFor, bulkSchema, commentSchema,
   cleanFormData, VAT_LABEL, classificationText, issuesText, issuesFor, joinIssues, fixStepFor, RETURN_ISSUE_CODES, type ReturnIssueCode,
   BATCH_MAX, lateAnswerSchema, lateRejectSchema, lateRequestSchema,
@@ -358,6 +358,9 @@ async function assertSubmittable(r: Awaited<ReturnType<typeof loadVisible>>) {
   if (!n) throw badRequest('Add at least one photo or PDF of the receipt before submitting.', 'NO_EVIDENCE');
   // Receipts made before the form changed, or imported from the old template, have no invoice answers yet.
   if (r.birInvoice === null || (r.birInvoice && !r.transactionType)) throw badRequest('Open the receipt and fill in the invoice details before submitting.', 'FORM_INCOMPLETE');
+  // Product: No. Service and rental: Yes. Saving the form checks this, but a receipt saved before the rule has not been.
+  const mismatch = r.birInvoice && getSettings().askWithholding ? withholdingMismatch(r.transactionType, r.withheld) : '';
+  if (mismatch) throw badRequest(`Open the receipt and correct it before submitting. ${mismatch}`, 'WITHHOLDING_MISMATCH');
   // The VAT details must agree before the form can be submitted: always for the total, and for every amount when tax was withheld.
   const num = (v: { toString(): string } | null) => (v === null ? null : Number(v));
   const blockers = vatChecks({ birInvoice: r.birInvoice, amount: Number(r.amount), vatType: r.vatType, vatableAmount: num(r.vatableAmount), vatAmount: num(r.vatAmount), vatExemptAmount: num(r.vatExemptAmount), withheld: r.withheld, whtRate: num(r.whtRate), whtAmount: num(r.whtAmount) }, getSettings()).filter((c) => c.level !== 'warn');
