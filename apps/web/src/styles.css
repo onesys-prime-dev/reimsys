@@ -246,6 +246,10 @@ label.f .hint,div.cut-f .hint{font-weight:400;color:var(--muted)}
 .callout .ic{margin-top:1px}
 .callout.warn{background:var(--warn-soft);color:var(--warn)}.callout.bad{background:var(--bad-soft);color:var(--bad)}.callout.hold{background:var(--hold-soft);color:var(--hold)}.callout.ok{background:var(--ok-soft);color:var(--ok)}
 .callout b{display:block}.callout span{color:var(--ink)}
+.dateblock{margin-bottom:0}.dateblock>div{min-width:0;overflow-wrap:anywhere}.dateblock span{display:block}
+.dateblock-btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.formbar-why{order:-1;flex:1 1 100%;text-align:right;color:var(--bad);font-size:.86rem}
+input[aria-invalid="true"]{border-color:var(--bad)}
 .evtabs{display:flex;gap:6px;padding:10px 14px 0;overflow-x:auto}
 .evtab{display:flex;gap:8px;align-items:center;border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:6px 10px;font-size:.82rem;font-weight:500;white-space:nowrap;color:var(--muted)}
 .evtab .ic{width:16px;height:16px}
@@ -1091,3 +1095,67 @@ button.cl-pick{cursor:pointer}
   .actionbar .btn.compact:not(:only-child){flex:0 0 46px;padding-inline:0}
   .actionbar .btn.compact:not(:only-child) span{display:none}
 }
+
+/* Access → Form */
+.choicerow{display:grid;grid-template-columns:minmax(0,1fr) 140px 108px;gap:10px;align-items:center}
+.choicerow .btn{justify-self:start}
+.choicetags{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.choicerow.add{border-top:1px solid var(--line);padding-top:12px}
+.versionrow{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+@media(max-width:560px){.choicerow{grid-template-columns:minmax(0,1fr) auto}.choicerow .choicetags{grid-column:1/-1;grid-row:2}.choicerow .choicetags:empty,.choicerow>span:empty:not(.choicetags){display:none}}
+
+/* Access → Form: questions, own questions, tax rules */
+.fe-help{margin:0 0 14px;color:var(--muted);font-size:.92rem;max-width:75ch}
+.fe-help b{color:var(--ink)}
+.fe-card{margin-bottom:14px}
+.seg{display:flex;flex-wrap:wrap;gap:4px;background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:4px;margin-bottom:14px;width:fit-content;max-width:100%}
+.seg button{border:0;background:none;border-radius:9px;padding:8px 14px;font-weight:600;color:var(--muted);min-height:36px}
+.seg button.on{background:var(--surface);color:var(--accent);box-shadow:0 1px 3px rgb(0 0 0/.12)}
+.fe-list{padding:0 16px}
+.qrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 14px;align-items:center;padding:11px 0;border-top:1px solid var(--line)}
+.qrow:first-child{border-top:0}
+.qrow-main{display:grid;gap:3px;min-width:0}
+.qname{font-weight:600;overflow-wrap:anywhere}
+.qrow.off .qname,.owncard.off .qname{color:var(--muted)}
+.qtags{display:flex;gap:6px;flex-wrap:wrap}
+.qrow-side{display:flex;gap:14px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+.qrow-edit{grid-column:1/-1;display:grid;gap:10px;background:var(--soft);border-radius:10px;padding:12px}
+.qrow-orig{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.qswitch{display:inline-flex;gap:8px;align-items:center;font-size:.88rem}
+.qhint{display:block;margin:-2px 0 8px}
+.owncard{border:1px solid var(--line);border-radius:12px;padding:12px 14px;display:grid;gap:12px}
+.ownhead{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.ownbody{display:grid;gap:12px;border-top:1px solid var(--line);padding-top:12px}
+.ownbody .qrow-side{justify-content:flex-start}
+.owngrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;align-items:start}
+.formulas{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.formula{display:flex;flex-wrap:wrap;align-items:center;gap:8px;background:var(--soft);border-radius:10px;padding:10px 12px}
+.formula>b{min-width:108px}
+.formula i{font-style:normal;color:var(--muted);font-weight:700}
+.formula .term{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:.92rem}
+.formula select{width:auto;max-width:100%}
+.formula .pick{display:inline-flex;gap:8px;align-items:center}
+.formula .pick.out{color:var(--muted);text-decoration:line-through}
+.ruletable{width:100%;border-collapse:collapse;font-size:.92rem}
+.ruletable th{text-align:left;font-weight:600;color:var(--muted);font-size:.8rem;padding:6px 10px 6px 0;border-bottom:1px solid var(--line)}
+.ruletable td{padding:8px 10px 8px 0;border-bottom:1px solid var(--line);vertical-align:middle}
+.ruletable select{width:96px}
+.ruletable input{max-width:200px}
+.fe-ask{display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:16px}
+.fe-steps{display:grid;grid-template-columns:minmax(0,1fr);gap:22px}
+.fe-step{display:grid;gap:10px}
+.fe-step h4{margin:0;display:flex;gap:10px;align-items:center;font-size:1rem}
+.fe-step h4 span{width:24px;height:24px;border-radius:50%;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;font-size:.8rem;flex:none}
+.fe-more{margin-bottom:14px}
+.fe-more summary{cursor:pointer;padding:14px 16px;font-weight:600}
+.fe-more[open] summary{border-bottom:1px solid var(--line)}
+.fe-bar{position:sticky;bottom:0;z-index:5;display:flex;gap:10px;align-items:center;justify-content:flex-end;flex-wrap:wrap;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.fe-bar.dirty{border-color:var(--accent);box-shadow:0 -4px 16px rgb(0 0 0/.12)}
+.choices-card .choicerow input{padding-top:7px;padding-bottom:7px;min-height:38px}
+.choices-card .choicerow .btn{min-height:34px;padding:6px 12px}
+.exbox{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:var(--soft);display:grid;gap:8px}
+.taxex{display:grid;grid-template-columns:90px 1fr 1fr;gap:6px 12px;font-size:.92rem}
+.taxex .diff{color:var(--accent);font-weight:600}
+@media(max-width:560px){.qrow{grid-template-columns:1fr}.qrow-side{justify-content:flex-start}.formula>b{min-width:100%}.formula>b+i+*{flex:0 1 calc(100% - 30px);min-width:0}.ruletable th,.ruletable td{padding-right:6px}.ruletable select{width:76px}.ruletable input{width:100%;min-width:0}.taxex{grid-template-columns:70px 1fr 1fr;font-size:.84rem}}
+
+.qswitch{white-space:nowrap}

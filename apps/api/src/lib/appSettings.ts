@@ -1,6 +1,7 @@
 import { DEFAULT_SETTINGS, appSettingsSchema, type AppSettings } from '@reimsys/shared';
 import { config, sessionLimits } from '../config.js';
 import { prisma } from '../db.js';
+import { loadForm } from './formConfig.js';
 
 const KEY = 'app';
 
@@ -23,6 +24,8 @@ function apply(s: AppSettings) {
 }
 
 export async function loadSettings() {
+  // First: the settings name classification choices, which have to be known to be read.
+  await loadForm();
   try {
     const row = await prisma.setting.findUnique({ where: { key: KEY } });
     if (!row) return apply(defaults());

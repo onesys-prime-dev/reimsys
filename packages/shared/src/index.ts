@@ -174,6 +174,7 @@ export interface SessionInfo {
 export * from './receipts';
 export * from './payments';
 export * from './batches';
+export * from './mealRule';
 export * from './search';
 export * from './returnIssues';
 export * from './privacy';
@@ -184,6 +185,8 @@ export * from './emailSchedules';
 export * from './appearance';
 export * from './settings';
 export * from './tax';
+export * from './taxRules';
+export * from './formConfig';
 
 export const mailSettingsSchema = z.object({
   host: z.string().trim().min(1, 'Enter the mail server address.').max(255).regex(/^[A-Za-z0-9.-]+$/, 'The server address should look like smtp.gmail.com.'),

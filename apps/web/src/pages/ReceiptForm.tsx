@@ -1,17 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { DraftList } from '../components/DraftList';
 import { FieldGuide } from '../components/FieldGuide';
 import { TinInput } from '../components/TinInput';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { FIX_STEPS, issueLabel, resolveFixStep, type FixStep, CLASSIFICATIONS, CLASSIFICATION_LABEL, classificationText, DEFAULT_COMPANY, DEFAULT_SETTINGS, TRANSACTION_LABEL, VAT_LABEL, makeReceiptSchema, withholdingForType, withholdingMismatch, peso, receiptProblems, netAmount, receiptWarnings, taxImpact, vatChecks, type FormCheck, type AppSettings, type Company } from '@reimsys/shared';
+import { FIX_STEPS, issueLabel, resolveFixStep, type FixStep, choicesFor, findChoice, classificationText, DEFAULT_COMPANY, DEFAULT_SETTINGS, TRANSACTION_LABEL, VAT_LABEL, makeReceiptSchema, ratePrefill, withholdingForType, withholdingMismatch, peso, receiptProblems, netAmount, receiptWarnings, taxImpact, vatChecks, isMeal, mealRuleText, fieldHint, fieldLabel, isHidden, formConfig, answerText, deductionsOf, shownQuestions, taxRuleFor, REQUEST_REASON_MAX, type FieldKey, type Question, type FormCheck, type FormNow, type AppSettings, type Company } from '@reimsys/shared';
 import { useAuth } from '../auth';
 import { ApiError, api, errMsg, fmtDate, fmtDateTime, localToday } from '../api';
-import type { MyBatch, ReceiptDetail } from '../types';
+import type { MealState, MyBatch, ReceiptDetail } from '../types';
 import { OpenBatchButton, refreshBatches, useMyBatch } from '../components/MyBatch';
 import { FilePreview } from '../components/FilePreview';
 import { ChargePicker, doctorMissing, type ChargeEntry } from '../components/ChargePicker';
 import { LiveScanner } from '../components/LiveScanner';
+import { ReasonModal } from '../components/ReasonModal';
 import { ScanDialog } from '../components/ScanDialog';
 import { pageToFile } from '../scanPage';
 import { Field, Icon, isGone, LoadProblem, Modal, useToast } from '../ui';
@@ -31,12 +32,16 @@ interface FormState {
   bir: '' | 'yes' | 'no';
   underCo: '' | 'yes' | 'no';
   seenCompany: boolean; seenTin: boolean; seenAddress: boolean;
-  spendReason: string; classification: '' | (typeof CLASSIFICATIONS)[number]; classificationOther: string;
+  spendReason: string; classification: string; classificationOther: string;
   date: string; invoiceNo: string; payee: string; vendorAddress: string; vendorTin: string; amount: string; type: '' | 'product' | 'service' | 'rental';
   vatType: '' | 'vatable' | 'non_vatable'; vatable: string; vat: string; vatExempt: string; discount: string;
   withheld: '' | 'yes' | 'no'; whtRate: string; whtAmount: string;
   description: string;
   chargeLocationId: string;
+  /** The answers to the questions an administrator added, by question. */
+  extra: Record<string, string>;
+  /** Why the admin should allow a date the batch does not take, and the date that was asked about. Sent with the receipt at the last step. */
+  askReason: string; askDate: string;
   /** Sent when a new form is first saved, so sending it again never makes a second receipt. Kept with the unfinished form. */
   sendKey: string;
 }
@@ -46,7 +51,7 @@ const newSendKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), 
 const emptyForm = (): FormState => ({
   bir: '', underCo: '', seenCompany: false, seenTin: false, seenAddress: false, spendReason: '', classification: '', classificationOther: '', date: localToday(), invoiceNo: '', payee: '', vendorAddress: '', vendorTin: '', amount: '',
   type: '', vatType: '', vatable: '', vat: '', vatExempt: '', discount: '', withheld: '', whtRate: '', whtAmount: '', description: '',
-  chargeLocationId: '', sendKey: '',
+  chargeLocationId: '', extra: {}, askReason: '', askDate: '', sendKey: '',
 });
 
 type StepId = 'code' | 'bir' | 'underco' | 'company' | 'invoice' | 'vat' | 'wht' | 'spend' | 'evidence';
@@ -61,10 +66,13 @@ const STEP_FIELDS: Record<StepId, string[]> = {
   vat: ['vatType', 'vatableAmount', 'vatAmount', 'vatExemptAmount', 'discountAmount', 'withheld'], wht: ['whtRate', 'whtAmount'], evidence: ['description'],
 };
 
+/** The fields of a page, with the questions an administrator added to it. */
+const fieldsOf = (s: StepId) => [...STEP_FIELDS[s], ...formConfig().questions.filter((x) => x.step === s).map((x) => x.id)];
+
 const toCandidate = (f: FormState, rules: AppSettings) => ({
   birInvoice: f.bir, invoiceUnderCompany: f.bir === 'yes' ? f.underCo : '', seenCompany: f.underCo === 'yes' ? f.seenCompany : null, seenTin: f.underCo === 'yes' ? f.seenTin : null, seenAddress: f.underCo === 'yes' ? f.seenAddress : null,
   reasonForSpending: f.spendReason, classification: f.classification, classificationOther: f.classificationOther, receiptDate: f.date, invoiceNo: f.invoiceNo, payee: f.payee, vendorAddress: f.vendorAddress, vendorTin: f.vendorTin, amount: f.amount,
-  transactionType: f.bir === 'yes' ? f.type : '', vatType: f.vatType, vatableAmount: f.vatable, vatAmount: f.vat, vatExemptAmount: f.vatExempt, discountAmount: f.discount, chargeLocationId: f.chargeLocationId, withheld: rules.askWithholding ? f.withheld : f.bir === 'yes' ? 'no' : '', whtRate: f.whtRate, whtAmount: f.whtAmount, description: f.description || null,
+  transactionType: f.bir === 'yes' ? f.type : '', vatType: f.vatType, vatableAmount: f.vatable, vatAmount: f.vat, vatExemptAmount: isHidden('vatExemptAmount') ? f.vatExempt || '0' : f.vatExempt, discountAmount: isHidden('discountAmount') ? f.discount || '0' : f.discount, chargeLocationId: f.chargeLocationId, withheld: rules.askWithholding ? f.withheld : f.bir === 'yes' ? 'no' : '', whtRate: f.whtRate, whtAmount: f.whtAmount, description: f.description || null, extra: f.extra,
 });
 
 const fromReceipt = (r: ReceiptDetail): FormState => {
@@ -79,6 +87,8 @@ const fromReceipt = (r: ReceiptDetail): FormState => {
     chargeLocationId: x.chargeLocation ? String(x.chargeLocation.id) : '',
    
     withheld: yn(x.withheld), whtRate: n(x.whtRate), whtAmount: n(x.whtAmount), description: r.description ?? '',
+    extra: x.extra ?? {},
+    askReason: '', askDate: '',
     sendKey: '',
   };
 };
@@ -91,6 +101,35 @@ function Choice<T extends string>({ value, onChange, options, name }: { value: T
           <span className="dot" aria-hidden="true" /><span><b>{o.label}</b>{o.sub && <small>{o.sub}</small>}</span>
         </button>
       ))}
+    </div>
+  );
+}
+
+/** One of the questions an administrator added. */
+function OwnQuestion({ q, value, error, onChange }: { q: Question; value: string; error?: string; onChange: (v: string) => void }) {
+  if (q.kind === 'yesno') {
+    return (
+      <div className="full" data-testid={`own-${q.id}`}>
+        <div className="q">{q.label}{q.required && <i> *</i>}</div>
+        {q.hint && <small className="muted qhint">{q.hint}</small>}
+        <Choice name={q.label} value={value as '' | 'yes' | 'no'} onChange={onChange} options={[{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }]} />
+        {error && <span className="err">{error}</span>}
+      </div>
+    );
+  }
+  return (
+    <div className="full" data-testid={`own-${q.id}`}>
+      <Field required={q.required} label={q.label} hint={[q.hint, q.required ? '' : 'Optional'].filter(Boolean).join(' · ') || undefined} error={error}>
+        {q.kind === 'list' ? (
+          <select value={value} onChange={(ev) => onChange(ev.target.value)}><option value="">Choose…</option>{q.options.map((o) => <option key={o} value={o}>{o}</option>)}</select>
+        ) : q.kind === 'date' ? (
+          <input type="date" value={value} onChange={(ev) => onChange(ev.target.value)} />
+        ) : q.kind === 'number' ? (
+          <input type="number" step="any" inputMode="decimal" value={value} onChange={(ev) => onChange(ev.target.value)} />
+        ) : (
+          <input type="text" value={value} maxLength={300} onChange={(ev) => onChange(ev.target.value)} />
+        )}
+      </Field>
     </div>
   );
 }
@@ -170,6 +209,8 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
   const co = company.data?.company ?? DEFAULT_COMPANY;
   const appSet = useQuery({ queryKey: ['app-settings'], queryFn: () => api<{ settings: AppSettings }>('/app-settings') });
   const rules = appSet.data?.settings ?? DEFAULT_SETTINGS;
+  // The form's own rules (wording, tax rules): what is worked out from them is worked out again when they change.
+  const version = useQuery({ queryKey: ['form'], queryFn: () => api<FormNow>('/form') }).data?.version ?? 0;
   const MAX_FILES = rules.evidenceMaxFiles;
   const MAX_BYTES = rules.evidenceMaxMb * 1_048_576;
   const charges = useQuery({ queryKey: ['charge-locations'], queryFn: () => api<{ locations: ChargeEntry[] }>('/charge-locations') });
@@ -185,6 +226,8 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
   const myBatch = useMyBatch();
   const openBatch = myBatch.data?.open ?? null;
   const [askOpen, setAskOpen] = useState(false);
+  /** The box for the reason a date outside the batch should be allowed. */
+  const [reasonOpen, setReasonOpen] = useState(false);
 
   const untouched = useMemo(() => (rec ? fromReceipt(rec) : empty), [rec, empty]);
   // What is typed is saved on the server as it goes, even half filled, so a wrong exit loses nothing.
@@ -213,7 +256,8 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
         }
         if (mine) await api(`/form-drafts/${mine.id}`, { method: 'DELETE' }).catch(() => undefined); // older than the saved receipt, or the same as it
       } catch { /* no saved changes could be read: the saved receipt is shown */ }
-      if (alive) { setF(saved); setReady(true); }
+      // A new form whose receipt was made but not sent carries on here: the reason already given for the admin stays.
+      if (alive) { setF((p) => ({ ...saved, askReason: p.askReason, askDate: p.askDate })); setReady(true); }
     })();
     return () => { alive = false; };
   }, [rec?.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -285,11 +329,18 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
   const pickType = (v: FormState['type']) => {
     setF((p) => {
       const was = p.withheld === '' ? null : p.withheld === 'yes';
-      const wanted = withholdingForType(v);
-      const follow = rules.askWithholding && wanted !== null && (was === null || was === withholdingForType(p.type));
-      return { ...p, type: v, ...(follow ? { withheld: wanted ? 'yes' : 'no' } : {}) } as FormState;
+      const wanted = withholdingForType(v, p.date);
+      const follow = rules.askWithholding && wanted !== null && (was === null || was === withholdingForType(p.type, p.date));
+      // The rate an administrator fixed for this type is filled in, unless the person typed another.
+      return { ...p, type: v, ...(follow ? { withheld: wanted ? 'yes' : 'no' } : {}), whtRate: ratePrefill(p.whtRate, p, { type: v, date: p.date }, rules) } as FormState;
     });
     setErrors((e) => { const n = { ...e }; delete n.transactionType; delete n.withheld; return n; });
+  };
+
+  /** A rate filled in for the old invoice date follows the rule of the new one. */
+  const pickDate = (v: string) => {
+    setF((p) => ({ ...p, date: v, whtRate: ratePrefill(p.whtRate, p, { type: p.type, date: v }, rules) }));
+    setErrors((e) => { const n = { ...e }; delete n.receiptDate; return n; });
   };
 
   // The steps follow the client's form, and skip whatever the answers make unnecessary.
@@ -310,8 +361,6 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
   useEffect(() => {
     setSeen((had) => { const here = steps.slice(0, stepIx + 1); return here.every((x) => had.has(x)) ? had : new Set([...had, ...here]); });
   }, [stepIx, steps]);
-  /** Earlier steps can always be tapped. A later one only when it and all before it were seen, so a question added by a changed answer is not jumped over. An edited receipt can open any step. */
-  const canTap = (i: number) => id !== null || i <= stepIx || steps.slice(0, i + 1).every((x) => seen.has(x));
 
   // "Fix" in the returned-receipt box opens the form on the step to fix. Done once, after the saved answers are in (the steps depend on them).
   useEffect(() => {
@@ -332,15 +381,15 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
     if (amount === null) return null;
     return {
       birInvoice: f.bir === '' ? null : f.bir === 'yes', amount, vendorTin: f.vendorTin, vatType: f.vatType || null, vatableAmount: n(f.vatable), vatAmount: n(f.vat), vatExemptAmount: n(f.vatExempt) ?? 0,
-      withheld: f.withheld === '' ? null : f.withheld === 'yes', transactionType: f.type || null,
+      withheld: f.withheld === '' ? null : f.withheld === 'yes', transactionType: f.type || null, receiptDate: f.date,
       // A rate typed earlier under "Yes" is not kept when the answer is No, so the estimate must not use it either.
       whtRate: f.withheld === 'yes' ? n(f.whtRate) : null, whtAmount: f.withheld === 'yes' ? n(f.whtAmount) : null,
     };
   }, [f]);
-  const warnings = useMemo(() => (figures ? receiptWarnings(figures, rules) : []), [figures, rules]);
+  const warnings = useMemo(() => (figures ? receiptWarnings(figures, rules) : []), [figures, rules, version]);
   /** The VAT checks, each with its level. They are shown right under the field they are about. */
-  const checks = useMemo<FormCheck[]>(() => (figures ? vatChecks(figures, rules) : []), [figures, rules]);
-  const impact = useMemo(() => (figures ? taxImpact(figures, rules) : null), [figures, rules]);
+  const checks = useMemo<FormCheck[]>(() => (figures ? vatChecks(figures, rules) : []), [figures, rules, version]);
+  const impact = useMemo(() => (figures ? taxImpact(figures, rules) : null), [figures, rules, version]);
   /** The gross amount less the tax withheld and the discount, with what was taken off. Only an invoice has either. */
   const net = useMemo(() => {
     // Until "Tax withheld?" is answered the net amount is not known, so none is shown.
@@ -348,9 +397,11 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
     const discount = Number(f.discount) || 0;
     const withheld = rules.askWithholding && f.withheld === 'yes';
     const wht = withheld && f.whtAmount.trim() !== '' ? Number(f.whtAmount) : null;
-    const value = netAmount({ amount: figures.amount, discountAmount: discount, withheld, whtAmount: wht });
-    return value === null || !(value >= 0) ? null : { value, discount, wht: wht ?? 0, gross: figures.amount };
-  }, [f, figures, rules]);
+    const value = netAmount({ amount: figures.amount, discountAmount: discount, withheld, whtAmount: wht, receiptDate: f.date });
+    // Only what the rule takes off is shown as taken off.
+    const off = deductionsOf({ amount: figures.amount, discountAmount: discount, withheld, whtAmount: wht, receiptDate: f.date });
+    return value === null || !(value >= 0) ? null : { value, discount: off.discount, wht: off.tax, gross: figures.amount };
+  }, [f, figures, rules, version]);
   const netBox = net && (
     <div className="full netbox" data-testid="net-amount">
       <span>Net amount</span><b>{peso(net.value)}</b>
@@ -370,6 +421,9 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
     const candidate = toCandidate(f, rules);
     const errs = receiptProblems(candidate, rules);
     if (doctorMissing(charges.data?.locations ?? [], f.chargeLocationId, keptPlace)) errs.chargeLocationId = 'Choose the doctor.';
+    // Retired since it was picked. A saved receipt keeps the one it has.
+    const picked = findChoice(f.classification);
+    if (picked && !picked.active && picked.code !== rec?.form.classification) errs.classification = `"${picked.label}" is no longer offered. Choose another.`;
     return { parsed: makeReceiptSchema(rules).safeParse(candidate), errs };
   };
   /** A receipt that was already sent keeps its place, even if doctors were listed for it since. */
@@ -377,12 +431,13 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
 
   function next() {
     const { errs } = validate();
-    const mine = Object.fromEntries(Object.entries(errs).filter(([k]) => STEP_FIELDS[step].includes(k) && step !== 'evidence'));
+    const mine = Object.fromEntries(Object.entries(errs).filter(([k]) => fieldsOf(step).includes(k) && step !== 'evidence'));
     setErrors((e) => ({ ...e, ...mine }));
     // Tax withheld = Yes is strict: amounts on this page that do not match stop the person here.
-    const stop = checks.some((c) => c.level === 'error' && STEP_FIELDS[step].includes(c.field));
+    const stop = checks.some((c) => c.level === 'error' && fieldsOf(step).includes(c.field));
     if (stop) { window.setTimeout(() => document.querySelector('.note.bad')?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 0); return; }
     if (Object.keys(mine).length) { window.setTimeout(() => document.querySelector('.err, [data-testid=wht-rule-bad]')?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 0); return; }
+    if (step === 'invoice' && dateStops) return;
     setStepIx((i) => Math.min(i + 1, steps.length - 1));
     toTop();
   }
@@ -424,8 +479,43 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
     return { code, openedOn, opens: !code, blocked: encodes && !free && !!f.date && !!openedOn && f.date < openedOn };
   };
   const place = placeNow(myBatch.data);
+  /** The admin was already asked about this receipt, with this date and amount. */
+  const waiting = !!rec && rec.lateRequest?.status === 'pending' && f.date === rec.receiptDate && Number(f.amount) === rec.amount;
+  /** The reason for asking has been given for this date. It needs an open batch to be asked into. */
+  const asked = !!f.askReason && f.askDate === f.date && !!place.code;
+  /** The date does not fit the batch, so the form does not go past the invoice details until it is corrected or the admin is to be asked. */
+  const dateStops = place.blocked && !waiting && !asked;
+  const invoiceAt = steps.indexOf('invoice');
+  /** Earlier steps can always be tapped. A later one only when it and all before it were seen, so a question added by a changed answer is not jumped over. An edited receipt can open any step. */
+  const canTap = (i: number) => !(dateStops && i > invoiceAt) && (id !== null || i <= stepIx || steps.slice(0, i + 1).every((x) => seen.has(x)));
+  // Past the invoice details already (an unfinished form opened again, or the batch changed meanwhile): back to the date.
+  useEffect(() => {
+    if (!ready || busy || done || !dateStops || stepIx <= invoiceAt) return;
+    setStepIx(invoiceAt);
+    toTop();
+  }, [ready, busy, done, dateStops, stepIx, invoiceAt]);
   /** "Tax withheld?" does not match the Business transaction. Shown at once, and it stops the person going on (the same rule is in the form's checks). */
-  const ruleMismatch = rules.askWithholding && f.bir === 'yes' ? withholdingMismatch(f.type, f.withheld === '' ? null : f.withheld === 'yes') : '';
+  const ruleMismatch = rules.askWithholding && f.bir === 'yes' ? withholdingMismatch(f.type, f.withheld === '' ? null : f.withheld === 'yes', f.date) : '';
+  /** The rate fixed for this type on this date, if there is one. */
+  const fixedRate = f.type ? taxRuleFor(f.date, rules).types[f.type].rate : null;
+  /** A hint an administrator wrote, with the form's own ("Optional"). */
+  const hintOf = (k: FieldKey, base?: string) => [fieldHint(k), base].filter(Boolean).join(' · ') || undefined;
+  const hintLine = (k: FieldKey) => (fieldHint(k) ? <small className="muted qhint">{fieldHint(k)}</small> : null);
+  /** The questions an administrator added, for one page. */
+  const own = (page: Question['step']) => shownQuestions(formConfig().questions, f.classification, page).map((x) => (
+    <OwnQuestion key={x.id} q={x} value={f.extra[x.id] ?? ''} error={errors[x.id]} onChange={(v) => set('extra', { ...f.extra, [x.id]: v }, x.id)} />
+  ));
+
+  // The meal rule, asked of the server as the date and classification stand: it knows what else was sent for that day.
+  const mealPicked = encodes && isMeal(f.classification, rules);
+  const mealAsks = mealPicked && /^\d{4}-\d{2}-\d{2}$/.test(f.date);
+  const mealQ = useQuery({
+    queryKey: ['meal-check', id, f.classification, f.date], enabled: mealAsks,
+    queryFn: () => api<{ meal: MealState }>(`/receipts/meal-check?date=${f.date}&classification=${f.classification}${id ? `&id=${id}` : ''}`),
+  });
+  const meal = mealAsks ? mealQ.data?.meal ?? null : null;
+  /** It can only be sent if an admin accepts it. A date after today is not that: it has to be corrected. */
+  const needsAdmin = (m: MealState | null) => !!m?.blocked && !m.problems.includes('future');
 
   async function save(andSubmit: boolean, openConfirmed = false) {
     const { parsed, errs } = validate();
@@ -441,7 +531,7 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
     setErrors(errs);
     if (Object.keys(errs).length || !parsed.success) {
       // Take the person to the first step that has a problem.
-      const bad = steps.findIndex((s) => STEP_FIELDS[s].some((k) => errs[k]) || (s === 'evidence' && errs.evidence));
+      const bad = steps.findIndex((s) => fieldsOf(s).some((k) => errs[k]) || (s === 'evidence' && errs.evidence));
       if (bad >= 0) setStepIx(bad);
       window.setTimeout(() => document.querySelector('.err')?.scrollIntoView({ block: 'center' }), 50);
       setBusy(false);
@@ -451,10 +541,31 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
     let batches = myBatch.data;
     if (encodes && andSubmit) batches = (await myBatch.refetch()).data ?? batches;
     const going = placeNow(batches);
+    // So is the meal rule: another meal for that day may have been sent from elsewhere.
+    let mealGoing = meal;
+    if (andSubmit && mealAsks) mealGoing = (await mealQ.refetch()).data?.meal ?? mealGoing;
+    if (andSubmit && mealGoing?.problems.includes('future')) {
+      setStepIx(steps.indexOf('invoice'));
+      toast(mealGoing.message!, 'bad');
+      setBusy(false);
+      toTop();
+      return;
+    }
+    const mealStops = needsAdmin(mealGoing);
+    const stillAsked = !!rec && rec.lateRequest?.status === 'pending' && f.date === rec.receiptDate && Number(f.amount) === rec.amount;
+    // Outside the batch with nothing to send the admin (the batch changed since the date was entered).
+    if (andSubmit && going.blocked && !stillAsked && !(f.askReason && f.askDate === f.date && going.code)) {
+      setStepIx(invoiceAt);
+      toast('The date does not fit your batch. Correct it, or ask the admin to allow it.', 'bad');
+      setBusy(false);
+      toTop();
+      return;
+    }
     // Submitting with no open batch opens one, so the person is asked first.
-    if (andSubmit && encodes && going.opens && !going.blocked && !openConfirmed) { setAskOpen(true); setBusy(false); return; }
+    if (andSubmit && encodes && going.opens && !going.blocked && !mealStops && !openConfirmed) { setAskOpen(true); setBusy(false); return; }
     let made: number | null = null; // a receipt this press created, before something after it failed
     let current = rec; // the receipt as the server last answered
+    let asking = false; // the request to the admin was sent and may not have been answered
     /** The receipt is where it should be: the unfinished copy goes, and its page opens. */
     const finished = async (receipt: ReceiptDetail, message: string) => {
       setDone(true); await sync.discard(); await dropLeftover(); qc.invalidateQueries({ queryKey: ['form-drafts'] });
@@ -464,6 +575,7 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
       nav(`/receipts/${receipt.id}`);
     };
     const submitted = (receipt: ReceiptDetail) => (receipt.batch ? `Submitted into batch ${receipt.batch.code}. Checkers have been notified.` : 'Submitted. Checkers have been notified.');
+    const sentToAdmin = (receipt: ReceiptDetail) => `Sent to the admins to allow into batch ${receipt.lateRequest?.batchCode ?? going.code}.`;
     try {
       if (id) current = (await api<{ receipt: ReceiptDetail }>(`/receipts/${id}`, { method: 'PATCH', body: parsed.data })).receipt;
       else {
@@ -488,21 +600,34 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
         setQueued([]);
         qc.setQueryData(['receipt', current.id], { receipt: current });
       }
-      // Too old for the batch: it is kept as it is, and its page has the button to ask an admin.
-      const send = andSubmit && !going.blocked;
-      if (send) current = (await api<{ receipt: ReceiptDetail }>(`/receipts/${current!.id}/submit`, { method: 'POST', body: { version: current!.version } })).receipt;
-      await finished(current!, send ? submitted(current!) : andSubmit ? 'Saved, not submitted: it is dated before the batch. Ask for it to be accepted.' : 'Draft saved.');
+      // Outside the batch: the admin is asked, with the reason given on the invoice page. Against the meal rule only: it is kept as it is,
+      // and its page has the button to ask.
+      const send = andSubmit && !going.blocked && !mealStops;
+      const stillWaiting = current!.lateRequest?.status === 'pending';
+      let message = stillWaiting ? 'Saved. Your request is still waiting for an admin.' : 'Draft saved.';
+      if (send) {
+        current = (await api<{ receipt: ReceiptDetail }>(`/receipts/${current!.id}/submit`, { method: 'POST', body: { version: current!.version } })).receipt;
+        message = submitted(current);
+      } else if (andSubmit && going.blocked && !stillWaiting && f.askReason && f.askDate === f.date) {
+        asking = true;
+        current = (await api<{ receipt: ReceiptDetail }>(`/receipts/${current!.id}/late-request`, { method: 'POST', body: { reason: f.askReason } })).receipt;
+        message = sentToAdmin(current);
+      } else if (andSubmit && !stillWaiting) {
+        message = `Saved, not submitted: ${going.blocked ? 'it is dated before the batch' : 'the meal rule stops it'}. Ask for it to be accepted.`;
+      }
+      await finished(current!, message);
     } catch (e) {
       // A submit can go through although its answer never arrived (or a try before this one did). Ask the server before calling it a failure.
       const rid = id ?? made;
-      if (rid !== null && e instanceof ApiError && (e.status === 0 || e.status >= 500 || e.code === 'INVALID_STATE')) {
+      if (rid !== null && e instanceof ApiError && (e.status === 0 || e.status >= 500 || e.code === 'INVALID_STATE' || e.code === 'ALREADY_ASKED')) {
         const now = await api<{ receipt: ReceiptDetail }>(`/receipts/${rid}`).catch(() => null);
         if (now && !now.receipt.canEdit) { await finished(now.receipt, now.receipt.status === 'submitted' ? submitted(now.receipt) : 'This receipt was already sent.'); return; }
+        if (asking && now?.receipt.lateRequest?.status === 'pending') { await finished(now.receipt, sentToAdmin(now.receipt)); return; }
       }
-      // The server found it too old for the batch after all: its page explains and has the button to ask.
-      if (e instanceof ApiError && e.code === 'BATCH_DATE' && current) { await finished(current, errMsg(e)); return; }
+      // The server found it needs an admin after all: its page explains and has the button to ask.
+      if (e instanceof ApiError && (e.code === 'BATCH_DATE' || e.code === 'MEAL_RULE') && current) { await finished(current, errMsg(e)); return; }
       toast(made !== null ? `${errMsg(e)} Your receipt is saved. Press the button again once this is sorted out.` : errMsg(e), 'bad');
-      if (e instanceof ApiError && (e.code === 'BATCH_CHANGED' || e.code === 'BATCH_FULL')) {
+      if (e instanceof ApiError && (e.code === 'BATCH_CHANGED' || e.code === 'BATCH_FULL' || e.code === 'NO_OPEN_BATCH')) {
         // Back to the first step, which shows the batch as it is now and says why.
         setErrors((x) => ({ ...x, batch: errMsg(e) }));
         setStepIx(0);
@@ -540,6 +665,16 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
   const money = (v: string) => (v.trim() === '' || Number.isNaN(Number(v)) ? '-' : peso(Number(v)));
   const e = errors;
   const inv = (label: string, children: ReactNode) => <div className="rv"><span>{label}</span><b>{children}</b></div>;
+  /** Shown where the classification is chosen and again before sending. */
+  const mealNote = meal?.blocked && (
+    <div className="callout warn" style={{ marginTop: 10, marginBottom: 0 }} role="status" data-testid="meal-warning">
+      <Icon name="info" />
+      <div>
+        <b>{needsAdmin(meal) ? 'This meal receipt needs an admin' : 'Check the date'}</b>
+        <span>{meal.message}{needsAdmin(meal) ? (place.blocked && (asked || waiting) ? ' Your request to the admin covers this too.' : ' Save it, then ask for it to be accepted, with your reason.') : ''}</span>
+      </div>
+    </div>
+  );
 
   return (
     <>
@@ -598,7 +733,8 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
           {step === 'bir' && (
             <div className="form align">
               <div className="full">
-                <div className="q">With BIR-registered invoice? <i>*</i><FieldGuide field="birInvoice" /></div>
+                <div className="q">{fieldLabel('birInvoice')} <i>*</i><FieldGuide field="birInvoice" /></div>
+                {hintLine('birInvoice')}
                 <Choice name="BIR-registered invoice" value={f.bir} onChange={(v) => set('bir', v, 'birInvoice')} options={[{ value: 'yes', label: 'Yes', sub: 'Either of the sample invoices, as allowed' }, ...(rules.allowNoBir ? [{ value: 'no' as const, label: 'No', sub: 'Only the date, vendor, address and amount are needed' }] : [])]} />
                 {e.birInvoice && <span className="err">{e.birInvoice}</span>}
               </div>
@@ -626,46 +762,86 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
 
           {step === 'invoice' && (
             <div className="form align">
-              <Field required label={required ? 'Invoice date' : 'Date'} error={e.receiptDate} guide={required ? <FieldGuide field="invoiceDate" /> : undefined}>
-                <input type="date" value={f.date} max={localToday()} onChange={(ev) => set('date', ev.target.value, 'receiptDate')} />
-                {place.blocked && <span className="note warn" role="status" data-testid="date-blocked"><b>Needs an admin</b> {place.code ? `Dated before batch ${place.code} was opened (${fmtDate(place.openedOn!)}).` : 'A batch opened today takes receipts from today only.'} Save it, then ask for it to be accepted, with your reason.</span>}
+              <Field required label={required ? fieldLabel('receiptDate') : 'Date'} hint={required ? hintOf('receiptDate') : undefined} error={e.receiptDate} guide={required ? <FieldGuide field="invoiceDate" /> : undefined}>
+                <input type="date" value={f.date} max={localToday()} aria-invalid={dateStops || undefined} onChange={(ev) => pickDate(ev.target.value)} />
               </Field>
-              {required && <Field required={rules.requireInvoiceNo} label="Invoice no." hint={rules.requireInvoiceNo ? undefined : 'Optional'} error={e.invoiceNo} guide={<FieldGuide field="invoiceNo" />}><input type="text" value={f.invoiceNo} maxLength={60} onChange={(ev) => set('invoiceNo', ev.target.value, 'invoiceNo')} /></Field>}
-              <Field required label="Vendor complete name" className="full" error={e.payee} guide={required ? <FieldGuide field="vendorName" /> : undefined}><input type="text" value={f.payee} maxLength={160} onChange={(ev) => set('payee', ev.target.value, 'payee')} placeholder="Store or provider name" /></Field>
-              <Field required={!required || rules.requireVendorAddress} label="Vendor complete address" hint={!required || rules.requireVendorAddress ? undefined : 'Optional'} className="full" error={e.vendorAddress} guide={required ? <FieldGuide field="vendorAddress" /> : undefined}><input type="text" value={f.vendorAddress} maxLength={300} onChange={(ev) => set('vendorAddress', ev.target.value, 'vendorAddress')} /></Field>
-              {required && <Field required={rules.requireVendorTin} label="Vendor Tax ID No. (TIN)" hint={rules.requireVendorTin ? undefined : 'Optional'} error={e.vendorTin} guide={<FieldGuide field="vendorTin" />}><TinInput value={f.vendorTin} onChange={(v) => set('vendorTin', v, 'vendorTin')} /></Field>}
-              <Field required label={required ? 'Invoice gross amount, without any deduction (PHP)' : 'Amount paid to vendor (PHP)'} error={e.amount} guide={required ? <FieldGuide field="grossAmount" /> : undefined}><input type="number" step="0.01" min="0" inputMode="decimal" value={f.amount} onChange={(ev) => set('amount', ev.target.value, 'amount')} placeholder="0.00" /></Field>
+              {required && <Field required={rules.requireInvoiceNo} label={fieldLabel('invoiceNo')} hint={hintOf('invoiceNo', rules.requireInvoiceNo ? undefined : 'Optional')} error={e.invoiceNo} guide={<FieldGuide field="invoiceNo" />}><input type="text" value={f.invoiceNo} maxLength={60} onChange={(ev) => set('invoiceNo', ev.target.value, 'invoiceNo')} /></Field>}
+              {place.blocked && (waiting ? (
+                <div className="full callout warn dateblock" role="status" data-testid="date-waiting">
+                  <Icon name="info" />
+                  <div><b>Waiting for an admin</b><span>You already asked for this receipt to be allowed. Changing the date or amount cancels that request.</span></div>
+                </div>
+              ) : asked ? (
+                <div className="full callout warn dateblock" role="status" data-testid="date-asked">
+                  <Icon name="info" />
+                  <div>
+                    <b>{`The admin will be asked to allow this into batch ${place.code}`}</b>
+                    <span>{`Your reason: ${f.askReason}`}</span>
+                    <span>It is sent at the last step, with the photo of the receipt.</span>
+                    <div className="dateblock-btns">
+                      <button type="button" className="btn sm" onClick={() => setReasonOpen(true)}>Change reason</button>
+                      <button type="button" className="btn sm ghost" onClick={() => setF((p) => ({ ...p, askReason: '', askDate: '' }))}>Do not ask</button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="full callout bad dateblock" role="alert" data-testid="date-blocked">
+                  <Icon name="info" />
+                  <div>
+                    <b>This date does not fit your batch</b>
+                    {place.code ? (
+                      <>
+                        <span>{`Batch ${place.code} was opened on ${fmtDate(place.openedOn!)}, so it takes receipts dated from that day. Correct the date, or ask the admin to allow this receipt into the batch.`}</span>
+                        <div className="dateblock-btns"><button type="button" className="btn sm pri" data-testid="request-allow" onClick={() => setReasonOpen(true)}>Request admin to allow it</button></div>
+                      </>
+                    ) : (
+                      <>
+                        <span>You have no open batch, and a batch opened today takes receipts dated today or later. Correct the date, or open a batch first and then ask the admin to allow this receipt into it.</span>
+                        <div className="dateblock-btns"><OpenBatchButton className="btn sm" /></div>
+                      </>
+                    )}
+                  </div>
+                </div>
+              ))}
+              <Field required label={fieldLabel('payee')} hint={hintOf('payee')} className="full" error={e.payee} guide={required ? <FieldGuide field="vendorName" /> : undefined}><input type="text" value={f.payee} maxLength={160} onChange={(ev) => set('payee', ev.target.value, 'payee')} placeholder="Store or provider name" /></Field>
+              <Field required={!required || rules.requireVendorAddress} label={fieldLabel('vendorAddress')} hint={hintOf('vendorAddress', !required || rules.requireVendorAddress ? undefined : 'Optional')} className="full" error={e.vendorAddress} guide={required ? <FieldGuide field="vendorAddress" /> : undefined}><input type="text" value={f.vendorAddress} maxLength={300} onChange={(ev) => set('vendorAddress', ev.target.value, 'vendorAddress')} /></Field>
+              {required && <Field required={rules.requireVendorTin} label={fieldLabel('vendorTin')} hint={hintOf('vendorTin', rules.requireVendorTin ? undefined : 'Optional')} error={e.vendorTin} guide={<FieldGuide field="vendorTin" />}><TinInput value={f.vendorTin} onChange={(v) => set('vendorTin', v, 'vendorTin')} /></Field>}
+              <Field required label={required ? fieldLabel('amount') : 'Amount paid to vendor (PHP)'} hint={required ? hintOf('amount') : undefined} error={e.amount} guide={required ? <FieldGuide field="grossAmount" /> : undefined}><input type="number" step="0.01" min="0" inputMode="decimal" value={f.amount} onChange={(ev) => set('amount', ev.target.value, 'amount')} placeholder="0.00" /></Field>
               {required && <div className="full">
-                <div className="q">Business transaction? <i>*</i></div>
+                <div className="q">{fieldLabel('transactionType')} <i>*</i></div>
+                {hintLine('transactionType')}
                 <Choice name="Business transaction" value={f.type} onChange={(v) => pickType(v)} options={[{ value: 'product', label: 'Product' }, { value: 'service', label: 'Service' }, { value: 'rental', label: 'Rental' }]} />
                 {e.transactionType && <span className="err">{e.transactionType}</span>}
               </div>}
+              {own('invoice')}
             </div>
           )}
 
           {step === 'vat' && (
             <div className="form align">
               <div className="full">
-                <div className="q">Vatable or non-vatable? <i>*</i></div>
+                <div className="q">{fieldLabel('vatType')} <i>*</i></div>
+                {hintLine('vatType')}
                 <Choice name="VAT type" value={f.vatType} onChange={(v) => set('vatType', v, 'vatType')} options={[{ value: 'vatable', label: 'Vatable', sub: '"VAT" can be seen in the letterhead of the invoice' }, { value: 'non_vatable', label: 'Non-vatable', sub: '"NON-VAT" appeared in the letterhead of the invoice' }]} />
                 {e.vatType && <span className="err">{e.vatType}</span>}
               </div>
-              <Field required label="Vatable amount, without VAT and any deduction (PHP)" error={e.vatableAmount} guide={<FieldGuide field="vatableAmount" />}><input type="number" step="0.01" min="0" inputMode="decimal" value={f.vatable} onChange={(ev) => set('vatable', ev.target.value, 'vatableAmount')} placeholder="0.00" />{notes('vatableAmount')}</Field>
-              <Field required label='VAT amount - indicate number "0" if NO VAT or VAT is not written or printed in the invoice (PHP)' error={e.vatAmount} guide={<FieldGuide field="vatAmount" />}><input type="number" step="0.01" min="0" inputMode="decimal" value={f.vat} onChange={(ev) => set('vat', ev.target.value, 'vatAmount')} placeholder="0.00" />{notes('vatAmount')}</Field>
-              <Field required label='VAT-exempt amount (VEA) - indicate number "0" if NO VEA or VEA is not written or printed in the invoice (PHP)' error={e.vatExemptAmount} guide={<FieldGuide field="vatExempt" />}><input type="number" step="0.01" min="0" inputMode="decimal" value={f.vatExempt} onChange={(ev) => set('vatExempt', ev.target.value, 'vatExemptAmount')} placeholder="0.00" />{notes('vatExemptAmount')}</Field>
-              <Field required label='Discount - indicate number "0" if NO discount or discount is not written or printed in the invoice (PHP)' error={e.discountAmount} guide={<FieldGuide field="discount" />}><input type="number" step="0.01" min="0" inputMode="decimal" value={f.discount} onChange={(ev) => set('discount', ev.target.value, 'discountAmount')} placeholder="0.00" /></Field>
+              <Field required label={fieldLabel('vatableAmount')} hint={hintOf('vatableAmount')} error={e.vatableAmount} guide={<FieldGuide field="vatableAmount" />}><input type="number" step="0.01" min="0" inputMode="decimal" value={f.vatable} onChange={(ev) => set('vatable', ev.target.value, 'vatableAmount')} placeholder="0.00" />{notes('vatableAmount')}</Field>
+              <Field required label={fieldLabel('vatAmount')} hint={hintOf('vatAmount')} error={e.vatAmount} guide={<FieldGuide field="vatAmount" />}><input type="number" step="0.01" min="0" inputMode="decimal" value={f.vat} onChange={(ev) => set('vat', ev.target.value, 'vatAmount')} placeholder="0.00" />{notes('vatAmount')}</Field>
+              {!isHidden('vatExemptAmount') && <Field required label={fieldLabel('vatExemptAmount')} hint={hintOf('vatExemptAmount')} error={e.vatExemptAmount} guide={<FieldGuide field="vatExempt" />}><input type="number" step="0.01" min="0" inputMode="decimal" value={f.vatExempt} onChange={(ev) => set('vatExempt', ev.target.value, 'vatExemptAmount')} placeholder="0.00" />{notes('vatExemptAmount')}</Field>}
+              {!isHidden('discountAmount') && <Field required label={fieldLabel('discountAmount')} hint={hintOf('discountAmount')} error={e.discountAmount} guide={<FieldGuide field="discount" />}><input type="number" step="0.01" min="0" inputMode="decimal" value={f.discount} onChange={(ev) => set('discount', ev.target.value, 'discountAmount')} placeholder="0.00" /></Field>}
               {rules.askWithholding && <div className="full">
-                <div className="q">Tax withheld? <i>*</i><FieldGuide field="taxWithheld" /></div>
-                <Choice name="Tax withheld" value={f.withheld} onChange={(v) => set('withheld', v, 'withheld')} options={[{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }]} />
+                <div className="q">{fieldLabel('withheld')} <i>*</i><FieldGuide field="taxWithheld" /></div>
+                {hintLine('withheld')}
+                <Choice name="Tax withheld" value={f.withheld} onChange={(v) => { set('withheld', v, 'withheld'); if (v === 'yes' && f.whtRate === '' && fixedRate !== null) set('whtRate', String(fixedRate), 'whtRate'); }} options={[{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }]} />
                 {f.type && ruleMismatch ? (
                   <div className="callout bad" role="alert" data-testid="wht-rule-bad" style={{ marginTop: 10, marginBottom: 0 }}>
                     <Icon name="info" />
-                    <div><b>{`Tax withheld must be ${withholdingForType(f.type) ? 'Yes' : 'No'}`}</b><span>{`The business transaction is ${TRANSACTION_LABEL[f.type]}. If that is not right, go back and change the business transaction.`}</span></div>
+                    <div><b>{`Tax withheld must be ${withholdingForType(f.type, f.date) ? 'Yes' : 'No'}`}</b><span>{`The business transaction is ${TRANSACTION_LABEL[f.type]}. If that is not right, go back and change the business transaction.`}</span></div>
                   </div>
                 ) : e.withheld ? <span className="err">{e.withheld}</span> : f.type ? (
                   <div className="callout" data-testid="wht-rule-hint" role="status" style={{ marginTop: 10, marginBottom: 0, background: 'var(--accent-soft)' }}>
                     <Icon name="info" />
-                    <div><b>{`Tax withheld is ${withholdingForType(f.type) ? 'Yes' : 'No'}`}</b><span>{`The business transaction is ${TRANSACTION_LABEL[f.type]}.`}</span></div>
+                    <div><b>{`Tax withheld is ${withholdingForType(f.type, f.date) ? 'Yes' : 'No'}`}</b><span>{`The business transaction is ${TRANSACTION_LABEL[f.type]}.${withholdingForType(f.type, f.date) && fixedRate !== null ? ` The rate for it is ${fixedRate}%.` : ''}`}</span></div>
                   </div>
                 ) : null}
                 {impact?.computable && impact.potentialLoss > 0 && f.withheld === 'no' && (
@@ -687,27 +863,31 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
 
           {step === 'wht' && (
             <div className="form align">
-              <Field required label='Withholding tax rate - indicate number "0" if none, or the whole number without % if there is withholding tax' error={e.whtRate} guide={<FieldGuide field="whtRate" />}><input type="number" step="0.01" min="0" max="100" inputMode="decimal" value={f.whtRate} onChange={(ev) => set('whtRate', ev.target.value, 'whtRate')} placeholder="e.g. 1" /></Field>
-              <Field required label='Withholding tax amount - indicate number "0" if none (PHP)' error={e.whtAmount} guide={<FieldGuide field="whtAmount" />}><input type="number" step="0.01" min="0" inputMode="decimal" value={f.whtAmount} onChange={(ev) => set('whtAmount', ev.target.value, 'whtAmount')} placeholder="0.00" />{notes('whtAmount')}</Field>
+              <Field required label={fieldLabel('whtRate')} hint={hintOf('whtRate')} error={e.whtRate} guide={<FieldGuide field="whtRate" />}><input type="number" step="0.01" min="0" max="100" inputMode="decimal" value={f.whtRate} onChange={(ev) => set('whtRate', ev.target.value, 'whtRate')} placeholder="e.g. 1" /></Field>
+              <Field required label={fieldLabel('whtAmount')} hint={hintOf('whtAmount')} error={e.whtAmount} guide={<FieldGuide field="whtAmount" />}><input type="number" step="0.01" min="0" inputMode="decimal" value={f.whtAmount} onChange={(ev) => set('whtAmount', ev.target.value, 'whtAmount')} placeholder="0.00" />{notes('whtAmount')}</Field>
               {netBox}
             </div>
           )}
 
           {step === 'spend' && (
             <div className="form align">
-              <Field required label="Specific reason for spending" className="full" error={e.reasonForSpending}>
+              <Field required label={fieldLabel('reasonForSpending')} hint={hintOf('reasonForSpending')} className="full" error={e.reasonForSpending}>
                 <input type="text" value={f.spendReason} maxLength={300} onChange={(ev) => set('spendReason', ev.target.value, 'reasonForSpending')} autoFocus />
               </Field>
               <div className="full">
-                <div className="q">Choose the general classification of your reason <i>*</i></div>
-                <Choice name="Classification" value={f.classification} onChange={(v) => set('classification', v, 'classification', 'classificationOther')} options={CLASSIFICATIONS.map((c) => ({ value: c, label: c === 'other' ? 'Other:' : CLASSIFICATION_LABEL[c] }))} />
+                <div className="q">{fieldLabel('classification')} <i>*</i></div>
+                {hintLine('classification')}
+                <Choice name="Classification" value={f.classification} onChange={(v) => set('classification', v, 'classification', 'classificationOther')} options={choicesFor(rec?.form.classification).map((c) => ({ value: c.code, label: c.code === 'other' ? 'Other:' : c.label }))} />
                 {e.classification && <span className="err">{e.classification}</span>}
+                {mealPicked && !meal?.blocked && <p className="muted" style={{ margin: '8px 0 0', fontSize: '.86rem' }} data-testid="meal-rule">{mealRuleText(rules)}</p>}
+                {mealNote}
               </div>
               {f.classification === 'other' && (
                 <Field required label="Other classification" className="full" error={e.classificationOther}>
                   <input type="text" value={f.classificationOther} maxLength={100} onChange={(ev) => set('classificationOther', ev.target.value, 'classificationOther')} placeholder="Write what it is" autoFocus />
                 </Field>
               )}
+              {own('spend')}
               <ChargePicker
                 entries={charges.data?.locations ?? []} loaded={charges.isSuccess} value={f.chargeLocationId} error={e.chargeLocationId}
                 // The place the saved receipt has, kept by the picker when it is no longer offered or the receipt was already sent.
@@ -746,7 +926,7 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
                 </div>
               </div>
 
-              {rules.showDescription && <Field label="Description" hint="Optional" className="full"><input type="text" value={f.description} onChange={(ev) => set('description', ev.target.value)} placeholder="What was this for?" maxLength={500} /></Field>}
+              {rules.showDescription && <Field label={fieldLabel('description')} hint={hintOf('description', 'Optional')} className="full"><input type="text" value={f.description} onChange={(ev) => set('description', ev.target.value)} placeholder="What was this for?" maxLength={500} /></Field>}
 
               <div className="full">
                 <div style={{ fontWeight: 600, fontSize: '.84rem', marginBottom: 6 }}>Review</div>
@@ -760,14 +940,16 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
                   {f.bir === 'yes' && inv('Type', f.type ? TRANSACTION_LABEL[f.type] : '-')}
                   {steps.includes('spend') && inv('Reason for spending', f.spendReason || '-')}
                   {steps.includes('spend') && inv('Classification', f.classification ? classificationText(f.classification, f.classificationOther) : '-')}
+                  {shownQuestions(formConfig().questions, f.classification).map((x) => (f.extra[x.id] ? <Fragment key={x.id}>{inv(x.label, answerText(x, f.extra[x.id]!))}</Fragment> : null))}
                   {inv('Gross amount', money(f.amount))}
                   {f.bir === 'yes' && inv('VAT', `${f.vatType ? VAT_LABEL[f.vatType] : '-'} · vatable ${money(f.vatable)} · VAT ${money(f.vat)} · VAT-exempt ${money(f.vatExempt)} · discount ${money(f.discount)}`)}
                   {inv('Where to charge', (charges.data?.locations ?? []).find((c) => String(c.id) === f.chargeLocationId)?.name ?? rec?.form.chargeLocation?.name ?? '-')}
-                  {encodes && inv('Reimbursement code (batch)', place.blocked ? (place.code ? `${place.code}, only if an admin accepts it` : 'Needs an admin to accept it') : place.code ?? 'New batch, opened when you submit')}
+                  {encodes && inv('Reimbursement code (batch)', place.blocked || needsAdmin(meal) ? (place.code ? `${place.code}, ${waiting ? 'waiting for an admin' : 'only if an admin accepts it'}` : 'Needs an admin to accept it') : place.code ?? 'New batch, opened when you submit')}
                   {impact?.computable && impact.potentialLoss > 0 && f.withheld === 'no' && inv('Potential loss', peso(impact.potentialLoss))}
                   {f.bir === 'yes' && rules.askWithholding && inv('Tax withheld', f.withheld === 'yes' ? `${f.whtRate || '-'}% · ${money(f.whtAmount)}` : f.withheld === 'no' ? 'None' : '-')}
                   {net && inv('Net amount', peso(net.value))}
                 </div>
+                {mealNote}
                 {rec && rec.possibleDuplicates.length > 0 && <div className="callout warn" style={{ marginTop: 12, marginBottom: 0 }}><Icon name="info" /><div><b>Possible duplicate</b><span>Same invoice, or same vendor, amount and date, as {rec.possibleDuplicates.map((d, i) => <span key={d.id}>{i > 0 && ', '}<Link to={`/receipts/${d.id}`} style={{ color: 'inherit', fontWeight: 600 }}>{d.refNo}</Link></span>)}. If this is a different purchase, carry on.</span></div></div>}
                 {submitBlockers.length > 0 && <div className="callout bad" style={{ marginTop: 12, marginBottom: 0 }} role="alert"><Icon name="info" /><div><b>This cannot be submitted yet</b>{submitBlockers.map((c) => <span key={c.message} style={{ display: 'block' }}>{c.message}</span>)}<button type="button" className="btn sm" style={{ marginTop: 8 }} onClick={() => { const at = steps.indexOf('vat'); if (at >= 0) { setStepIx(at); toTop(); } }}>Go to the VAT details</button></div></div>}
                 {warnings.length > 0 && <div className="callout warn" style={{ marginTop: 12, marginBottom: 0 }}><Icon name="info" /><div><b>The Checker will see these notes</b><span>{warnings.map((w) => <span key={w} style={{ display: 'block' }}>{w}</span>)}</span></div></div>}
@@ -777,9 +959,10 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
 
           <div className="formbar">
             {stepIx > 0 && <button type="button" className="btn" disabled={busy} onClick={back}>Back</button>}
-            {!last && <button type="submit" className="btn pri">Next</button>}
-            {last && <button type="submit" className="btn" disabled={busy}>Save draft</button>}
-            {last && <button type="button" className="btn pri" disabled={busy || submitBlockers.length > 0} onClick={() => void save(true)}>{place.blocked ? 'Save, then ask to accept it' : rec?.status === 'returned' ? 'Resubmit for checking' : 'Submit for checking'}</button>}
+            {!last && <button type="submit" className="btn pri" disabled={step === 'invoice' && dateStops}>Next</button>}
+            {last && <button type="submit" className="btn" disabled={busy}>{place.blocked && waiting ? 'Save changes' : 'Save draft'}</button>}
+            {last && !(place.blocked && waiting) && <button type="button" className="btn pri" disabled={busy || submitBlockers.length > 0} onClick={() => void save(true)}>{place.blocked ? 'Send to admin for approval' : needsAdmin(meal) ? 'Save, then ask to accept it' : rec?.status === 'returned' ? 'Resubmit for checking' : 'Submit for checking'}</button>}
+            {!last && step === 'invoice' && dateStops && <span className="formbar-why" data-testid="next-why">Correct the date, or ask the admin first.</span>}
           </div>
         </form>
       </section>
@@ -791,6 +974,15 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
             <button type="button" className="btn pri" disabled={busy} onClick={() => { setAskOpen(false); void save(true, true); }} data-testid="confirm-open-batch">Open and submit</button>
           </div>
         </Modal>
+      )}
+      {reasonOpen && place.code && (
+        <ReasonModal
+          title="Ask the admin to allow this date"
+          intro={`This receipt is dated ${fmtDate(f.date)}, before batch ${place.code} was opened. Tell the admin why it should still be allowed into the batch.`}
+          label="Your reason" button="Use this reason" max={REQUEST_REASON_MAX} initial={f.askReason}
+          onClose={() => setReasonOpen(false)}
+          onSubmit={(reason) => { setF((p) => ({ ...p, askReason: reason, askDate: p.date })); setReasonOpen(false); }}
+        />
       )}
       {previewing && <FilePreview title={previewing.title} url={previewing.url} pdf={previewing.pdf} onClose={closePreview} />}
       {liveOpen && (

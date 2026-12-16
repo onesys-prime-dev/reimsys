@@ -21,6 +21,7 @@ import { retentionRouter } from './routes/retention.js';
 import { settingsRouter } from './routes/settings.js';
 import { companyRouter } from './routes/company.js';
 import { appSettingsRouter } from './routes/appSettings.js';
+import { formRouter } from './routes/form.js';
 import { usersRouter } from './routes/users.js';
 import { chargeLocationsRouter } from './routes/chargeLocations.js';
 import { formDraftsRouter } from './routes/formDrafts.js';
@@ -104,6 +105,7 @@ app.use('/api/settings', settingsRouter);
 app.use('/api/retention', retentionRouter);
 app.use('/api/company', companyRouter);
 app.use('/api/app-settings', appSettingsRouter);
+app.use('/api/form', formRouter);
 app.use('/api', (_req, res) => void res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Not found.' } }));
 
 // In production the API also serves the built web app, so one process and one origin is enough.

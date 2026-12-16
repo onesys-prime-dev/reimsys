@@ -785,3 +785,14 @@ Each Med Ref has their own batch. They open it, send receipts into it and close 
 
 ### Tests
 - `e2e/batch-flow.mjs`, `e2e/batch-ui.mjs`, `e2e/search-flow.mjs`, `e2e/search-ui.mjs`, `e2e/new-features-roles.mjs`; unit tests in `packages/shared/test/batches.test.ts`.
+
+## Meal receipt limit (2026-12-09)
+
+A Med Ref sends one meal receipt a day, on the day of the meal, at any time of that day (the system's time zone). Meal - Personal and Representation - Meal are counted together, by the date on the receipt. A second one, or a late one, is saved and can only be sent if an admin accepts it, in the same list as the requests for older receipts.
+
+- **Settings → Meal receipts:** how many a day (0 turns the rule off), which classifications count, and how many days after the meal one can still be sent (0 by default).
+- **What counts:** sent and not disapproved. A returned receipt keeps its place and is not late when fixed. A draft holds no place; withdrawing gives it up. An accepted extra meal takes nobody's place.
+- **An admin's acceptance** is shown as *Extra meal* or *Late meal* with the Med Ref's reason, and is dropped if the date or the meal classification changes. The request counts as sent on the day it was made, however long the answer takes.
+- **Not held back:** receipts saved before the rule (once, while the date and classification stay) and receipts an admin imports.
+- Code: `packages/shared/src/mealRule.ts` (the rule), `apps/api/src/lib/meals.ts`. Migration `20261209000000_meal_limit` adds columns only, so `prisma migrate deploy` is the whole upgrade.
+- Tests: `packages/shared/test/mealRule.test.ts`, `e2e/meal-limit.mjs` (needs `MYSQL` set to a test database's client).

@@ -8,7 +8,7 @@ import { Icon, Modal, useToast } from '../ui';
 
 /** Everything that shows a batch is read again after one is opened, closed, reopened or asked about. */
 export const refreshBatches = (qc: QueryClient) => {
-  for (const k of ['my-batch', 'batches', 'batch', 'batch-requests', 'receipt', 'receipts', 'dashboard', 'payments-queue', 'notifications']) void qc.invalidateQueries({ queryKey: [k] });
+  for (const k of ['my-batch', 'batches', 'batch', 'batch-requests', 'receipt', 'receipts', 'dashboard', 'payments-queue', 'notifications', 'meal-check']) void qc.invalidateQueries({ queryKey: [k] });
 };
 
 /** The person's own batch: the open one, or none. Only for those who encode receipts. */

@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import { incompleteReasons, round2, taxImpact } from '@reimsys/shared';
+import { incompleteReasons, round2, taxImpact, withholdingOn } from '@reimsys/shared';
 import { prisma } from '../db.js';
 import { getSettings } from './appSettings.js';
 import { visibleWhere } from './receipts.js';
@@ -40,14 +40,14 @@ export async function impactRows(auth: AuthContext, filter: { from?: string; to?
   const cut = rows.length > LIMIT;
   if (cut) rows.pop();
   return Object.assign(rows.map((r) => {
-    const f = { birInvoice: r.birInvoice, amount: Number(r.amount), vatableAmount: dec(r.vatableAmount), vatAmount: dec(r.vatAmount), vatExemptAmount: dec(r.vatExemptAmount), withheld: r.withheld, whtRate: dec(r.whtRate), transactionType: r.transactionType };
+    const f = { birInvoice: r.birInvoice, amount: Number(r.amount), vatableAmount: dec(r.vatableAmount), vatAmount: dec(r.vatAmount), vatExemptAmount: dec(r.vatExemptAmount), withheld: r.withheld, whtRate: dec(r.whtRate), transactionType: r.transactionType, receiptDate: r.receiptDate.toISOString().slice(0, 10) };
     const t = taxImpact(f, rules);
     return {
       id: r.id, refNo: r.refNo, status: r.status, vendor: r.payee, date: r.receiptDate.toISOString().slice(0, 10), employeeId: r.encoder.id, employee: r.encoder.name,
       gross: f.amount, withheld: r.withheld, transactionType: r.transactionType, taxWithheld: r.withheld ? dec(r.whtAmount) ?? 0 : 0,
       potentialLoss: t.potentialLoss, computable: t.computable,
       calc: t.computable ? { rate: t.rate, gross: t.gross, net: t.net, ifNo: t.ifNo, ifYes: t.ifYes } : null,
-      reasons: incompleteReasons({ birInvoice: r.birInvoice, invoiceNo: r.invoiceNo, vendorAddress: r.vendorAddress, vendorTin: r.vendorTin, vatType: r.vatType, vatableAmount: f.vatableAmount, vatAmount: f.vatAmount, withheld: r.withheld, transactionType: r.transactionType }, rules),
+      reasons: incompleteReasons({ birInvoice: r.birInvoice, invoiceNo: r.invoiceNo, vendorAddress: r.vendorAddress, vendorTin: r.vendorTin, vatType: r.vatType, vatableAmount: f.vatableAmount, vatAmount: f.vatAmount, withheld: r.withheld, transactionType: r.transactionType, receiptDate: f.receiptDate }, rules),
     };
   }), { truncated: cut });
 }
@@ -59,7 +59,7 @@ export function totalsOf(rows: ImpactRow[]) {
   return {
     receipts: rows.length,
     answeredYes: rows.filter((r) => r.withheld === true).length,
-    answeredNo: rows.filter((r) => r.withheld === false && r.transactionType !== 'product').length,
+    answeredNo: rows.filter((r) => r.withheld === false && withholdingOn(r.transactionType, r.date) !== false).length,
     taxWithheld: sum(rows, (r) => r.taxWithheld),
     potentialLoss: sum(rows, (r) => r.potentialLoss),
     incomplete: incomplete.length,

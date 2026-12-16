@@ -3,6 +3,10 @@ import { DEFAULT_SETTINGS, type AppSettings } from './settings';
 import { RETURN_ISSUE_CODES } from './returnIssues';
 import { amountToPay, formatTin, isCompleteTin, round2, vatChecks } from './tax';
 import { isRealDay } from './text';
+import { findChoice } from './classifications';
+import { TX_TYPES as RULE_TYPES, taxRuleFor, withholdingOn, type TxType } from './taxRules';
+import { answersJson, checkAnswers, formConfig, isHidden } from './formConfig';
+export * from './classifications';
 export const RECEIPT_STATUSES = ['draft', 'submitted', 'returned', 'checked', 'approved', 'disapproved', 'reserved', 'paid'] as const;
 export type ReceiptStatus = (typeof RECEIPT_STATUSES)[number];
 
@@ -70,26 +74,20 @@ export const VAT_TYPES = ['vatable', 'non_vatable'] as const;
 export const TRANSACTION_LABEL: Record<(typeof TRANSACTION_TYPES)[number], string> = { product: 'Product', service: 'Service', rental: 'Rental' };
 const TYPE_CHOICE = 'Choose Product, Service or Rental.';
 
-/** Whether tax has to be withheld, by Business transaction: none on a product, tax on a service or a rental. null: no rule (no type chosen yet). */
-export function withholdingForType(type: string | null | undefined): boolean | null {
-  return type === 'product' ? false : type === 'service' || type === 'rental' ? true : null;
+/**
+ * Whether tax has to be withheld, by Business transaction and the invoice date: as the form was built, none on a product and tax on a service or a rental,
+ * until an administrator changes it (Access → Form → Tax rules). null: no rule (no type chosen yet).
+ */
+export function withholdingForType(type: string | null | undefined, date?: string | null): boolean | null {
+  return withholdingOn(type, date);
 }
 /** The sentence shown when "Tax withheld?" does not match the Business transaction, or '' when it does (or when there is nothing to compare yet). */
-export function withholdingMismatch(type: string | null | undefined, withheld: boolean | null | undefined): string {
-  const must = withholdingForType(type);
+export function withholdingMismatch(type: string | null | undefined, withheld: boolean | null | undefined, date?: string | null): string {
+  const must = withholdingForType(type, date);
   if (must === null || withheld === null || withheld === undefined || withheld === must) return '';
   const name = TRANSACTION_LABEL[type as keyof typeof TRANSACTION_LABEL].toLowerCase();
   return `Tax withheld must be ${must ? 'Yes' : 'No'} because the business transaction is ${name}. If that is not right, go back and change the business transaction.`;
 }
-/** In the same order and words as the client's Google Form. "Other" comes with the person's own words. */
-export const CLASSIFICATIONS = ['fuel', 'meal_personal', 'meeting', 'notarial', 'parking', 'printing', 'representation_meal', 'representation_recreation', 'transportation', 'other'] as const;
-export const CLASSIFICATION_LABEL: Record<(typeof CLASSIFICATIONS)[number], string> = {
-  fuel: 'Fuel', meal_personal: 'Meal - Personal', meeting: 'Meeting, Seminar, or Convention', notarial: 'Notarial', parking: 'Parking', printing: 'Printing or Photocopying',
-  representation_meal: 'Representation - Meal', representation_recreation: 'Representation - Recreation', transportation: 'Transportation', other: 'Other',
-};
-/** The classification as people read it: the label, or "Other: what they wrote". */
-export const classificationText = (c: string | null | undefined, other?: string | null) =>
-  !c ? '' : c === 'other' && other ? `Other: ${other}` : CLASSIFICATION_LABEL[c as keyof typeof CLASSIFICATION_LABEL] ?? c;
 export const VAT_LABEL: Record<(typeof VAT_TYPES)[number], string> = { vatable: 'Vatable', non_vatable: 'Non-vatable' };
 
 /** The client's reimbursement form. What is required depends on the answers, so it is checked as a whole. */
@@ -97,7 +95,8 @@ const receiptShape = z.object({
   birInvoice: flag,
   invoiceUnderCompany: optional(flag),
   reasonForSpending: optional(z.string().trim().max(300)),
-  classification: optional(z.enum(CLASSIFICATIONS)),
+  // Any choice on the list, retired ones too: the server refuses a retired one the receipt did not already have.
+  classification: optional(z.string().max(30).refine((c) => !!findChoice(c), 'Choose a classification.')),
   classificationOther: optional(z.string().trim().max(100)),
   seenCompany: optional(z.boolean()),
   seenTin: optional(z.boolean()),
@@ -120,6 +119,8 @@ const receiptShape = z.object({
   whtRate: optional(money('withholding rate').refine((n) => n <= 100, 'The rate cannot be over 100.')),
   whtAmount: optional(money('withholding amount')),
   description: z.string().trim().max(500).nullish(),
+  // The answers to the questions an administrator added, by question: checked against those questions below.
+  extra: optional(z.record(z.string().max(41), z.union([z.string().max(1000), z.number(), z.boolean(), z.null()]))),
 });
 
 export const NOTHING_LEFT = 'The discount and the tax withheld must be less than the gross amount.';
@@ -130,6 +131,8 @@ interface Answers {
   invoiceNo?: string | null; vendorAddress?: string | null; vendorTin?: string | null; vatType?: string | null;
   vatableAmount?: number | null; vatAmount?: number | null; vatExemptAmount?: number | null; discountAmount?: number | null; withheld?: boolean | null; whtRate?: number | null; whtAmount?: number | null;
   chargeLocationId?: number | null;
+  receiptDate?: string | null;
+  extra?: Record<string, unknown> | null;
 }
 
 /** extras: also ask the answers added from the client's Google Form (VAT-exempt amount, discount, where to charge). Imports and the API leave them to be completed before submitting. */
@@ -152,14 +155,15 @@ function conditionalIssues(d: Answers, rules: AppSettings, extras = true): { pat
     missing(d.vatableAmount, 'vatableAmount', 'Enter the vatable amount.');
     missing(d.vatAmount, 'vatAmount', 'Enter the VAT amount, or 0 if there is none.');
     if (extras) {
-      missing(d.vatExemptAmount, 'vatExemptAmount', 'Enter the VAT-exempt amount, or 0 if there is none.');
-      missing(d.discountAmount, 'discountAmount', 'Enter the discount, or 0 if there is none.');
+      // A hidden question is not asked: it counts as 0.
+      if (!isHidden('vatExemptAmount')) missing(d.vatExemptAmount, 'vatExemptAmount', 'Enter the VAT-exempt amount, or 0 if there is none.');
+      if (!isHidden('discountAmount')) missing(d.discountAmount, 'discountAmount', 'Enter the discount, or 0 if there is none.');
     }
     // The net amount is what gets paid, so something has to be left of the gross amount.
-    if (typeof d.amount === 'number' && d.amount > 0) need(amountToPay({ amount: d.amount, discountAmount: d.discountAmount, withheld: d.withheld, whtAmount: d.whtAmount }) > 0, 'discountAmount', NOTHING_LEFT);
+    if (typeof d.amount === 'number' && d.amount > 0) need(amountToPay({ amount: d.amount, discountAmount: d.discountAmount, withheld: d.withheld, whtAmount: d.whtAmount, receiptDate: d.receiptDate }) > 0, 'discountAmount', NOTHING_LEFT);
     if (rules.askWithholding) missing(d.withheld, 'withheld', 'Choose Yes or No.');
     // Product: No. Service and rental: Yes. Not checked when the withholding question is turned off (the answer is then always No).
-    if (rules.askWithholding) { const m = withholdingMismatch(d.transactionType, d.withheld); if (m) out.push({ path: 'withheld', message: m }); }
+    if (rules.askWithholding) { const m = withholdingMismatch(d.transactionType, d.withheld, d.receiptDate); if (m) out.push({ path: 'withheld', message: m }); }
     if (d.withheld && rules.askWithholding) {
       missing(d.whtRate, 'whtRate', 'Enter the withholding tax rate.');
       missing(d.whtAmount, 'whtAmount', 'Enter the withholding tax amount.');
@@ -176,6 +180,8 @@ function conditionalIssues(d: Answers, rules: AppSettings, extras = true): { pat
   need((d.reasonForSpending ?? '').length >= 3, 'reasonForSpending', 'Write the specific reason for spending.');
   need(d.classification, 'classification', 'Choose a classification.');
   if (d.classification === 'other') need((d.classificationOther ?? '').length >= 2, 'classificationOther', 'Write what the other classification is.');
+  // The questions an administrator added: what is answered has to make sense; a required one has to be answered (by the form: the API leaves it to the submit).
+  for (const [id, message] of Object.entries(checkAnswers(formConfig().questions, d.classification, d.extra, extras).problems)) out.push({ path: id, message });
   return out;
 }
 
@@ -201,7 +207,8 @@ export function receiptProblems(raw: Record<string, unknown>, rules: AppSettings
     amount: n(raw.amount), birInvoice: b(raw.birInvoice), invoiceUnderCompany: b(raw.invoiceUnderCompany), reasonForSpending: t(raw.reasonForSpending), classification: t(raw.classification), classificationOther: t(raw.classificationOther), transactionType: t(raw.transactionType), seenCompany: raw.seenCompany === true, seenTin: raw.seenTin === true, seenAddress: raw.seenAddress === true, noBirReason: t(raw.noBirReason),
     invoiceNo: t(raw.invoiceNo), vendorAddress: t(raw.vendorAddress), vendorTin: t(raw.vendorTin), vatType: t(raw.vatType),
     vatableAmount: n(raw.vatableAmount), vatAmount: n(raw.vatAmount), vatExemptAmount: n(raw.vatExemptAmount), discountAmount: n(raw.discountAmount), withheld: b(raw.withheld), whtRate: n(raw.whtRate), whtAmount: n(raw.whtAmount),
-    chargeLocationId: n(raw.chargeLocationId),
+    chargeLocationId: n(raw.chargeLocationId), receiptDate: t(raw.receiptDate),
+    extra: raw.extra && typeof raw.extra === 'object' && !Array.isArray(raw.extra) ? (raw.extra as Record<string, unknown>) : null,
   }, rules, extras)) out[i.path] ||= i.message;
   return out;
 }
@@ -273,6 +280,7 @@ export const VAT_RATE = DEFAULT_SETTINGS.vatRate;
 export interface FormFigures {
   birInvoice?: boolean | null; amount: number; vendorTin?: string | null; vatType?: string | null;
   vatableAmount?: number | null; vatAmount?: number | null; vatExemptAmount?: number | null; withheld?: boolean | null; whtRate?: number | null; whtAmount?: number | null;
+  transactionType?: string | null; receiptDate?: string | null;
 }
 
 /** Things worth a second look, as plain sentences. The Checker and Approver see them on the receipt. See vatChecks for the same checks with a level. */
@@ -283,6 +291,13 @@ export function receiptWarnings(f: FormFigures, rules: AppSettings = DEFAULT_SET
   const n = (v: unknown) => (v === null || v === undefined || v === '' ? null : Number(v));
   for (const c of vatChecks(f, rules)) out.push(c.message);
   if (f.withheld === false && ((n(f.whtAmount) ?? 0) > 0 || (n(f.whtRate) ?? 0) > 0)) out.push('Tax withheld was answered No, but a rate or amount was entered.');
+  // The rate fixed for this kind of transaction (if the administrator set one) is filled in on the form; a different one is worth a second look.
+  if (f.withheld === true && (RULE_TYPES as readonly string[]).includes(f.transactionType ?? '')) {
+    const type = f.transactionType as TxType;
+    const fixed = taxRuleFor(f.receiptDate, rules).types[type].rate;
+    const typed = n(f.whtRate);
+    if (fixed !== null && typed !== null && Math.abs(typed - fixed) > 1e-9) out.push(`The withholding rate entered (${typed}%) is not the rate set for ${TRANSACTION_LABEL[type]} (${fixed}%). Check the invoice.`);
+  }
   return out;
 }
 
@@ -305,8 +320,10 @@ export function cleanFormData(d: ReceiptInput, rules: AppSettings = DEFAULT_SETT
     vatType: bir ? d.vatType ?? null : null,
     vatableAmount: bir ? d.vatableAmount ?? null : null,
     vatAmount: bir ? d.vatAmount ?? null : null,
-    vatExemptAmount: bir ? d.vatExemptAmount ?? null : null,
-    discountAmount: bir ? d.discountAmount ?? null : null,
+    // A hidden question is not asked, so it is saved as 0.
+    vatExemptAmount: bir ? d.vatExemptAmount ?? (isHidden('vatExemptAmount') ? 0 : null) : null,
+    discountAmount: bir ? d.discountAmount ?? (isHidden('discountAmount') ? 0 : null) : null,
+    extraAnswers: answersJson(checkAnswers(formConfig().questions, d.classification, d.extra, false).values),
     chargeLocationId: d.chargeLocationId ?? null,
     withheld: bir ? (rules.askWithholding ? d.withheld ?? null : false) : null,
     whtRate: wht ? d.whtRate ?? null : null,

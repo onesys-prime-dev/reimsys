@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import type { Prisma } from '@prisma/client';
-import { categorySchema, type ReceiptStatus } from '@reimsys/shared';
+import { categorySchema, taxRuleFor, type ReceiptStatus } from '@reimsys/shared';
 import { prisma } from '../db.js';
 import { audit } from '../lib/audit.js';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors.js';
@@ -160,7 +160,7 @@ dashboardRouter.get('/tax-impact', async (req, res) => {
     people,
     employeeId: employeeId ?? null,
     flagged: flaggedOnly,
-    rate: getSettings().defaultWhtRate,
+    rate: taxRuleFor(undefined, getSettings()).defaultWhtRate,
     totals: totalsOf(rows),
     truncated: (rows as { truncated?: boolean }).truncated === true,
     months: byMonth(rows),

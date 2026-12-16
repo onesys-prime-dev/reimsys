@@ -1,5 +1,7 @@
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { canViewBatches } from '@reimsys/shared';
+import { useQuery } from '@tanstack/react-query';
+import { canViewBatches, setFormConfig, type FormNow } from '@reimsys/shared';
+import { api } from './api';
 import { useAuth } from './auth';
 import { NotificationBell } from './components/Notifications';
 import { LiveLight, useLive } from './live';
@@ -47,6 +49,9 @@ function Shell() {
   const nav = useNavigate();
   const loc = useLocation();
   const live = useLive(!!me && !me.mustChangePassword && !me.privacyRequired);
+  // What an administrator changed about the form (choices, wording, questions, tax rules). Every screen reads it, so it is in place before any screen is drawn.
+  const form = useQuery({ queryKey: ['form'], queryFn: () => api<FormNow>('/form') });
+  if (form.data) setFormConfig(form.data, form.data.version);
   if (!me) return null;
   const own = can('receipt.create') && !can('receipt.view_all');
   const items = [
@@ -89,7 +94,7 @@ function Shell() {
         </header>
         <SessionGuard />
         <main className={`page ${['/receipts', '/pay', '/audit', '/access'].includes(loc.pathname) || loc.pathname.startsWith('/reports/') ? 'fit' : ''} ${loc.pathname === '/' ? 'dash' : ''} ${loc.pathname === '/reports' ? 'rfit' : ''} ${isForm(loc.pathname) ? 'narrow' : ''} ${loc.pathname === '/tax-impact' ? 'wide' : ''}`}>
-          <Suspense fallback={<div className="empty">Loading…</div>}>
+          {form.isPending ? <div className="empty">Loading…</div> : <Suspense fallback={<div className="empty">Loading…</div>}>
           <Routes>
             <Route path="/" element={<DashboardPage />} />
             <Route path="/tax-impact" element={<TaxImpactPage />} />
@@ -110,7 +115,7 @@ function Shell() {
             <Route path="/audit" element={can('audit.view') ? <AuditPage /> : <Navigate to="/" replace />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
-          </Suspense>
+          </Suspense>}
         </main>
       </div>
       <nav className="bnav" aria-label="Main">{items.map(link)}</nav>

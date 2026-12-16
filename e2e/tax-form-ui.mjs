@@ -101,7 +101,7 @@ for (const [label, size] of [['computer', { width: 1280, height: 900 }], ['phone
   await next(p);
   ok('"No": a yellow ordinary mismatch lets the person carry on', (await title(p)) === 'Reason for spending');
   await p.getByLabel('Specific reason for spending').fill('Supplies'); await chooseCharge(p);
-  await radio(p, 'Meal'); await next(p);
+  await radio(p, 'Notarial'); await next(p);
   ok('and reach the last step', (await title(p)) === 'Proof and review');
   ok('where the review shows no potential loss for a product', !/Potential loss/.test(await p.locator('.review').innerText()));
   // go back and break the total

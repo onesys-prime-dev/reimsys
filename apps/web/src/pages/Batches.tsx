@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { RECEIPT_STATUSES, STATUS_LABEL, batchWaitingText, canViewBatches } from '@reimsys/shared';
+import { RECEIPT_STATUSES, STATUS_LABEL, batchWaitingText, canViewBatches, REQUEST_KIND_LABEL } from '@reimsys/shared';
 import { api, errMsg, fmtDate, fmtDateTime, money } from '../api';
 import { useAuth } from '../auth';
 import { MyBatchCard } from '../components/MyBatch';
@@ -14,19 +14,20 @@ export const batchSpan = (b: { openedOn: string | null; closed: boolean; closedA
   return b.closed && b.closedAt ? `opened ${fmtDate(b.openedOn)}, closed ${fmtDateTime(b.closedAt)}` : `open since ${fmtDate(b.openedOn)}`;
 };
 
-/** The older receipts Med Refs are asking to have accepted. Each is answered on its own page, where the proof can be seen. */
+/** The receipts Med Refs are asking to have accepted. Each is answered on its own page, where the proof can be seen. */
 function Requests() {
   const q = useQuery({ queryKey: ['batch-requests'], queryFn: () => api<{ requests: BatchRequestItem[] }>('/batches/requests') });
   const list = q.data?.requests ?? [];
   if (!list.length) return null;
   return (
     <section className="card" style={{ marginBottom: 16 }} data-testid="batch-requests">
-      <div className="card-h"><h2>Older receipts to accept ({list.length})</h2><small>Open one to see its proof, then accept it or not</small></div>
+      <div className="card-h"><h2>Receipts to accept ({list.length})</h2><small>Open one to see its proof, then accept it or not</small></div>
       {list.map((r) => (
         <Link key={r.id} className="rep-row" to={`/receipts/${r.receipt.id}`} style={{ color: 'inherit', textDecoration: 'none' }} data-testid="request-row">
           <div style={{ minWidth: 0, flex: '1 1 260px' }}>
             <b>{r.requester.name}</b> · {r.receipt.payee}
             <small className="muted" style={{ display: 'block' }}>{r.receipt.refNo} · dated {fmtDate(r.receipt.receiptDate)} · batch {r.batch.code}{r.batch.openedOn ? `, opened ${fmtDate(r.batch.openedOn)}` : ''}</small>
+            <small style={{ display: 'block', fontWeight: 600 }}>{r.kinds.map((k) => REQUEST_KIND_LABEL[k]).join(' · ')}</small>
             <small style={{ display: 'block', overflowWrap: 'anywhere' }}>“{r.reason}”</small>
           </div>
           <div style={{ textAlign: 'right' }}>

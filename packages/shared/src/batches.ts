@@ -34,8 +34,8 @@ export const dateFits = (receiptDate: string, openedOn: string) => receiptDate >
 
 export const REQUEST_REASON_MAX = 300;
 const reason = (min: string) => z.string().transform(cleanText).pipe(z.string().min(4, min).max(REQUEST_REASON_MAX, `Keep it to ${REQUEST_REASON_MAX} characters.`));
-/** The Med Ref asking for an older receipt to be accepted. */
-export const lateRequestSchema = z.object({ reason: reason('Explain why this older receipt should be accepted.') });
+/** The Med Ref asking for a receipt to be accepted: one dated before the batch, or a meal that breaks the meal rule. */
+export const lateRequestSchema = z.object({ reason: reason('Explain why this receipt should be accepted.') });
 /** The request being answered, as the admin's page showed it. */
 export const lateAnswerSchema = z.object({ requestId: z.number().int().positive().optional() });
 export const lateRejectSchema = z.object({ note: reason('Say why it is not accepted.') });

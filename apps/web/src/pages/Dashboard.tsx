@@ -45,14 +45,14 @@ function BatchesWaiting() {
   );
 }
 
-/** For admins: older receipts Med Refs are asking to have accepted. */
+/** For admins: receipts Med Refs are asking to have accepted. */
 function RequestsWaiting() {
   const q = useQuery({ queryKey: ['batch-requests'], queryFn: () => api<{ requests: BatchRequestItem[] }>('/batches/requests') });
   const n = q.data?.requests.filter((r) => !r.own).length ?? 0;
   if (!n) return null;
   return (
     <div className="callout warn" data-testid="requests-callout"><Icon name="info" /><div>
-      <b>{n === 1 ? 'An older receipt is waiting for your answer' : `${n} older receipts are waiting for your answer`}</b>
+      <b>{n === 1 ? 'A request to accept a receipt is waiting for your answer' : `${n} requests to accept receipts are waiting for your answer`}</b>
       <span><Link to="/batches" style={{ color: 'var(--accent)' }}>See them</Link></span>
     </div></div>
   );

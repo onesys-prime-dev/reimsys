@@ -3,7 +3,7 @@ import multer from 'multer';
 import ExcelJS from 'exceljs';
 import { parse } from 'csv-parse/sync';
 import { assertSafeZip } from '../lib/zipGuard.js';
-import { CLASSIFICATIONS, CLASSIFICATION_LABEL, cleanFormData, makeReceiptSchema } from '@reimsys/shared';
+import { CLASSIFICATIONS, choiceByName, cleanFormData, findChoice, makeReceiptSchema } from '@reimsys/shared';
 import { getSettings } from '../lib/appSettings.js';
 import { prisma } from '../db.js';
 import { audit } from '../lib/audit.js';
@@ -40,7 +40,8 @@ function readClassification(v: string | undefined, other: string | undefined) {
   const lower = s.toLowerCase();
   // The words of the old list still work: Meal is Meal - Personal, Representation is Representation - Meal.
   const legacy: Record<string, string> = { meal: 'meal_personal', representation: 'representation_meal' };
-  const code = CLASSIFICATIONS.find((c) => c === lower || CLASSIFICATION_LABEL[c].toLowerCase() === lower) ?? legacy[lower] ?? CLASSIFICATIONS.find((c) => lower.startsWith(c.split('_')[0]!));
+  // A name on the list as it is now, then the words of the old list, then the first word of one of the original choices.
+  const code = choiceByName(lower)?.code ?? legacy[lower] ?? CLASSIFICATIONS.find((c) => lower.startsWith(c.split('_')[0]!));
   return { classification: code ?? lower };
 }
 const num = (v: string | undefined) => (v ?? '').replace(/[₱,%\s]|php/gi, '');
@@ -145,6 +146,8 @@ importsRouter.post('/', upload.single('file'), async (req, res) => {
       const label: Record<string, string> = { receiptDate: 'invoice_date', payee: 'vendor', amount: 'gross_amount', birInvoice: 'bir_invoice', transactionType: 'type', withheld: 'tax_withheld', whtRate: 'wht_rate', whtAmount: 'wht_amount', reasonForSpending: 'reason_for_spending', classification: 'classification', classificationOther: 'classification', invoiceUnderCompany: 'invoice_under_company', seenCompany: 'company_check', seenTin: 'company_check', seenAddress: 'company_check' };
       return void errors.push({ row: rowNo, message: parsed.error.issues.map((x) => `${label[String(x.path[0])] ?? x.path[0]}: ${x.message}`).join(' ') });
     }
+    const picked = full ? findChoice(parsed.data.classification) : undefined;
+    if (picked && !picked.active) return void errors.push({ row: rowNo, message: `classification: "${picked.label}" is no longer offered.` });
     valid.push({ payee: parsed.data.payee, receiptDate: parsed.data.receiptDate, amount: parsed.data.amount, description: parsed.data.description ?? null, form: full ? cleanFormData(parsed.data, getSettings()) : null, encoderId });
   });
 
@@ -177,8 +180,8 @@ importsRouter.post('/:id/confirm', async (req, res) => {
     for (const r of rows) {
       const rec = await tx.receipt.create({
         data: { refNo: await nextReceiptRef(tx), encoderId: r.encoderId, payee: r.payee, receiptDate: new Date(r.receiptDate + 'T00:00:00Z'), amount: r.amount, description: r.description, ...(r.form ?? {}),
-          // A receipt an admin enters for a Med Ref is accepted whatever its date.
-          dateRuleExempt: !req.auth!.permissions.has('receipt.create') },
+          // A receipt an admin enters for a Med Ref is accepted whatever its date, and the meal rule does not hold it back.
+          dateRuleExempt: !req.auth!.permissions.has('receipt.create'), mealExempt: !req.auth!.permissions.has('receipt.create') },
       });
       out.push({ id: rec.id, refNo: rec.refNo });
     }

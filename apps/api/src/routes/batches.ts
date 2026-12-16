@@ -4,11 +4,12 @@ import rateLimit from 'express-rate-limit';
 import type { Prisma } from '@prisma/client';
 import {
   cut, BATCH_ACTION_PERMISSION, BATCH_MAX, EVIDENCE_MAX_BYTES,
-  batchActionSchema, batchCloseSchema, batchDoneText, batchLabel, batchListQuerySchema, batchPaySchema, canViewBatches, cleanDeep, likeSafe,
+  batchActionSchema, batchCloseSchema, batchDoneText, batchLabel, batchListQuerySchema, batchPaySchema, canViewBatches, cleanDeep, isMeal, likeSafe, parseRequestKinds,
   type BatchAction,
 } from '@reimsys/shared';
 import { config } from '../config.js';
 import { prisma } from '../db.js';
+import { getSettings } from '../lib/appSettings.js';
 import { audit } from '../lib/audit.js';
 import { isAlreadyOpen, isoDate, openBatch, openBatchOf, today } from '../lib/batches.js';
 import { HttpError, badRequest, conflict, forbidden, notFound } from '../lib/errors.js';
@@ -84,9 +85,12 @@ const ownerCanClose = (b: BatchRow) => !!b.owner && b.owner.isActive && b.owner.
 const canClose = (auth: AuthContext, b: BatchRow) => !b.closedAt && !!b.owner
   && (ownerCanClose(b) ? b.owner.id === auth.user.id : auth.permissions.has('batch.override'));
 
-/** Drafts that keep a batch from being closed: withdrawn from it, or dated within it and never submitted. */
+/**
+ * Drafts that keep a batch from being closed: withdrawn from it, or dated within it and never submitted. One waiting for an admin is not
+ * among them: closing asks about the waiting requests instead.
+ */
 const draftsOf = (b: { id: number; ownerId: number | null; openedOn: Date | null }): Prisma.ReceiptWhereInput => ({
-  encoderId: b.ownerId ?? -1, status: 'draft',
+  encoderId: b.ownerId ?? -1, status: 'draft', lateRequests: { none: { status: 'pending' } },
   OR: [{ wantBatchId: b.id }, ...(b.openedOn ? [{ wantBatchId: null, receiptDate: { gte: b.openedOn } }] : [])],
 });
 
@@ -165,7 +169,7 @@ batchesRouter.get('/lookup', async (req, res) => {
   res.json({ id: b.id });
 });
 
-/** The older receipts Med Refs are asking to have accepted, oldest request first. */
+/** The receipts Med Refs are asking to have accepted, oldest request first. */
 batchesRouter.get('/requests', requirePerm('batch.override'), async (req, res) => {
   const rows = await prisma.batchRequest.findMany({
     where: { status: 'pending' },
@@ -174,7 +178,7 @@ batchesRouter.get('/requests', requirePerm('batch.override'), async (req, res) =
   });
   res.json({
     requests: rows.map((r) => ({
-      id: r.id, reason: r.reason, createdAt: r.createdAt, requester: r.requester, own: r.requesterId === req.auth!.user.id,
+      id: r.id, reason: r.reason, kinds: parseRequestKinds(r.kinds), createdAt: r.createdAt, requester: r.requester, own: r.requesterId === req.auth!.user.id,
       batch: { id: r.batch.id, code: r.batch.code, openedOn: r.batch.openedOn ? isoDate(r.batch.openedOn) : null },
       receipt: receiptBrief(r.receipt),
     })),
@@ -235,10 +239,12 @@ batchesRouter.post('/:id/close', async (req, res) => {
     if (!held.count) throw conflict('This batch is already closed.', 'BATCH_CLOSED');
     if (!(await tx.receipt.count({ where: { batchId: b.id } }))) throw conflict('There is nothing in this batch yet, so it cannot be closed.', 'BATCH_EMPTY');
     // Closing for someone who no longer can: their unsent drafts do not hold it back, since nobody else can send or delete them.
-    const drafts = ownerCanClose(b) ? await tx.receipt.findMany({ where: draftsOf(b), select: { refNo: true }, orderBy: { id: 'asc' }, take: 6 }) : [];
+    const drafts = ownerCanClose(b) ? await tx.receipt.findMany({ where: draftsOf(b), select: { refNo: true, classification: true }, orderBy: { id: 'asc' }, take: 6 }) : [];
     if (drafts.length) {
       const names = drafts.slice(0, 5).map((d) => d.refNo).join(', ') + (drafts.length > 5 ? ' and more' : '');
-      throw conflict(`Submit or delete your unsent draft${drafts.length === 1 ? '' : 's'} first: ${names}.`, 'DRAFTS_WAITING');
+      // A meal that breaks the rule cannot just be submitted.
+      const meals = drafts.some((d) => isMeal(d.classification, getSettings())) ? ' A meal receipt that needs an admin can be asked about first.' : '';
+      throw conflict(`Submit or delete your unsent draft${drafts.length === 1 ? '' : 's'} first: ${names}.${meals}`, 'DRAFTS_WAITING');
     }
     const waiting = await tx.batchRequest.findMany({ where: { batchId: b.id, status: 'pending' }, select: { id: true, receiptId: true, receipt: { select: { refNo: true } } } });
     if (waiting.length && !cancelRequests) {
