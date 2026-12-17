@@ -6,7 +6,7 @@ Plan: [docs/PLAN.md](docs/PLAN.md) Â· Diagrams: `docs/REIMSYS BUILD PLAN.html` Â
 
 ## Requirements
 
-- Node.js 20+ and pnpm 12
+- Node.js 24 (see `.nvmrc`) and pnpm 12
 - MySQL or MariaDB (XAMPP is fine). Redis is not needed.
 
 ## First run

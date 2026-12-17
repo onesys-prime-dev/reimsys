@@ -37,7 +37,10 @@ jobs:
     env:
       DEPLOY_ENV: ${{ inputs.environment }}
       SSH_PORT: ${{ vars.SSH_PORT || '22' }}
-      PM2_APP: ${{ vars.PM2_APP || 'reimsys' }}
+      # When PM2_APP is not set, "Restart the app" keeps the name of the pm2 app
+      # that already runs this folder's server.js, and uses "reimsys" only when
+      # there is none. A guessed name would otherwise replace the running app.
+      PM2_APP: ${{ vars.PM2_APP }}
       DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
       SITE_URL: ${{ vars.SITE_URL }}
       # Set TLS_INSECURE=true only for a server with a self-signed certificate.
@@ -97,7 +100,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: pnpm
 
       - name: Install dependencies
@@ -149,7 +152,7 @@ jobs:
 
       - name: Check the deploy folder is the live app
         run: |
-          ssh $SSH_OPTS "$REMOTE" bash -s -- "$DEPLOY_PATH" <<'REMOTE_SCRIPT'
+          ssh $SSH_OPTS "$REMOTE" bash -s -- "$DEPLOY_PATH" "$(tr -d '[:space:]v' < .nvmrc)" <<'REMOTE_SCRIPT'
           # Non-interactive SSH does not load ~/.bashrc, so load nvm (where node, pnpm
           # and pm2 live on the server) before anything else. Done before "set -u"
           # because nvm.sh uses unset variables.
@@ -164,6 +167,11 @@ jobs:
           for tool in node pnpm pm2 mysqldump; do
             command -v "$tool" > /dev/null || { echo "::error::$tool was not found on the server."; exit 1; }
           done
+          # The build and tests ran on the Node major in .nvmrc. Say so when the server runs another one.
+          have=$(node -p 'process.versions.node.split(".")[0]')
+          if [ "$have" != "${2%%.*}" ]; then
+            echo "::warning::The server runs Node $(node -v), but CI builds and tests on Node $2 (.nvmrc). Install it with: nvm install $2 && nvm alias default $2, then npm i -g pnpm pm2."
+          fi
           REMOTE_SCRIPT
 
       - name: Back up the database
@@ -268,6 +276,14 @@ jobs:
           set -euo pipefail
           cd "$1/apps/api"
           want="$(pwd)/dist/server.js"
+          # With no PM2_APP set, keep the name of the app that already runs this server.js, so a deploy never swaps the running app for a guessed name.
+          # (An empty PM2_APP does not arrive as an empty $2: ssh joins its arguments into one line, so the empty one is dropped. Hence ${2:-}.)
+          if [ -z "${2:-}" ]; then
+            name=$(pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const p=JSON.parse(s.slice(s.indexOf("["))).find((x)=>x.pm2_env.pm_exec_path===process.argv[1]);console.log(p?p.name:"")})' "$want" 2>/dev/null) || true
+            name="${name:-reimsys}"
+            echo "PM2_APP is not set for this environment, so the app is restarted as '$name'. Set PM2_APP to make this explicit."
+            set -- "$1" "$name"
+          fi
           # Another pm2 app that runs this same server.js under a different name (an older name for the same site) would keep the port, so the new
           # copy could never start while the old code kept answering and this deploy still looked green. Stop those first; the right one is started below.
           pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{for(const p of JSON.parse(s.slice(s.indexOf("["))))if(p.name!==process.argv[1]&&p.pm2_env.pm_exec_path===process.argv[2])console.log(p.name)})' "$2" "$want" 2>/dev/null | while read -r other; do
@@ -290,6 +306,19 @@ jobs:
           fi
           pm2 save
           echo "Running from: $(pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const p=JSON.parse(s.slice(s.indexOf("["))).find((x)=>x.name===process.argv[1]);console.log(p?p.pm2_env.pm_exec_path+" (started "+new Date(p.pm2_env.pm_uptime).toISOString()+")":"not running")})' "$2")"
+          # pm2 save above is what the server restores when it boots, but only if pm2 itself is started at boot. Without that, every server restart
+          # leaves the site down (502) until someone runs pm2 resurrect by hand. The deploy user cannot fix this (it needs root), so say how.
+          unit="pm2-$(whoami)"
+          pm2bin=$(readlink -f "$(command -v pm2)")
+          fix="as root run: env PATH=\$PATH:$(dirname "$(command -v node)") $pm2bin startup systemd -u $(whoami) --hp $HOME (see docs/DEPLOY.md, section 4)"
+          if [ "$(systemctl is-enabled "$unit" 2>/dev/null || true)" != "enabled" ]; then
+            echo "::warning::pm2 is not started when the server boots ($unit is not enabled), so a server restart takes the site down until someone runs pm2 resurrect. To fix it, $fix."
+          else
+            case "$(systemctl show -p ExecStart --value "$unit" 2>/dev/null || true)" in
+              *nvm.sh*|*"$pm2bin"*) echo "Boot: $unit is enabled, so the app comes back after a server restart." ;;
+              *) echo "::warning::$unit starts pm2 from a different Node install than this deploy uses ($pm2bin), so it may fail after a server restart. To fix it, $fix." ;;
+            esac
+          fi
           REMOTE_SCRIPT
 
       ########################################################
