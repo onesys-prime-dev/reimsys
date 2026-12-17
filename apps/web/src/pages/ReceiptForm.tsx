@@ -540,6 +540,12 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
     // The batch is read again before submitting: it may have been opened or closed since the form was.
     let batches = myBatch.data;
     if (encodes && andSubmit) batches = (await myBatch.refetch()).data ?? batches;
+    // Without the batch it cannot be told where this goes or whether the date fits, so it is not sent on a guess.
+    if (encodes && andSubmit && !batches && !rec?.batch && !rec?.wantBatch) {
+      toast('Your batch could not be checked. Try again in a moment.', 'bad');
+      setBusy(false);
+      return;
+    }
     const going = placeNow(batches);
     // So is the meal rule: another meal for that day may have been sent from elsewhere.
     let mealGoing = meal;
@@ -604,7 +610,9 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
       // and its page has the button to ask.
       const send = andSubmit && !going.blocked && !mealStops;
       const stillWaiting = current!.lateRequest?.status === 'pending';
-      let message = stillWaiting ? 'Saved. Your request is still waiting for an admin.' : 'Draft saved.';
+      // The server cancels a waiting request when what it was about changes (date, amount, or whether it is a meal).
+      const dropped = rec?.lateRequest?.status === 'pending' && !stillWaiting;
+      let message = stillWaiting ? 'Saved. Your request is still waiting for an admin.' : dropped ? 'Saved. Your request to the admin was cancelled because the receipt changed. Ask again if it is still needed.' : 'Draft saved.';
       if (send) {
         current = (await api<{ receipt: ReceiptDetail }>(`/receipts/${current!.id}/submit`, { method: 'POST', body: { version: current!.version } })).receipt;
         message = submitted(current);
@@ -662,6 +670,8 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
   if (id && rec && !rec.canEdit) return <div className="empty"><b>This receipt can no longer be edited</b><Link to={`/receipts/${id}`} style={{ color: 'var(--accent)' }}>Open it</Link></div>;
 
   const last = stepIx >= steps.length - 1;
+  /** It cannot be sent as it is, and the admin was already asked: there is only saving left to do. */
+  const alreadyAsked = waiting && (place.blocked || needsAdmin(meal));
   const money = (v: string) => (v.trim() === '' || Number.isNaN(Number(v)) ? '-' : peso(Number(v)));
   const e = errors;
   const inv = (label: string, children: ReactNode) => <div className="rv"><span>{label}</span><b>{children}</b></div>;
@@ -960,8 +970,8 @@ function ReceiptForm({ onCarryOn }: { onCarryOn: () => void }) {
           <div className="formbar">
             {stepIx > 0 && <button type="button" className="btn" disabled={busy} onClick={back}>Back</button>}
             {!last && <button type="submit" className="btn pri" disabled={step === 'invoice' && dateStops}>Next</button>}
-            {last && <button type="submit" className="btn" disabled={busy}>{place.blocked && waiting ? 'Save changes' : 'Save draft'}</button>}
-            {last && !(place.blocked && waiting) && <button type="button" className="btn pri" disabled={busy || submitBlockers.length > 0} onClick={() => void save(true)}>{place.blocked ? 'Send to admin for approval' : needsAdmin(meal) ? 'Save, then ask to accept it' : rec?.status === 'returned' ? 'Resubmit for checking' : 'Submit for checking'}</button>}
+            {last && <button type="submit" className="btn" disabled={busy}>{alreadyAsked ? 'Save changes' : 'Save draft'}</button>}
+            {last && !alreadyAsked && <button type="button" className="btn pri" disabled={busy || submitBlockers.length > 0} onClick={() => void save(true)}>{place.blocked ? 'Send to admin for approval' : needsAdmin(meal) ? 'Save, then ask to accept it' : rec?.status === 'returned' ? 'Resubmit for checking' : 'Submit for checking'}</button>}
             {!last && step === 'invoice' && dateStops && <span className="formbar-why" data-testid="next-why">Correct the date, or ask the admin first.</span>}
           </div>
         </form>

@@ -1,5 +1,5 @@
 // Hostile-request checks against a running server. Prints a PASS or FINDING line for each.
-// Usage: node e2e/security.mjs   (server on http://localhost:4000; makes a few throwaway receipts and removes them)
+// Usage: node e2e/security.mjs   (server on http://localhost:5173; makes a few throwaway receipts and removes them)
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 // Today, as the tester sees it: a receipt dated before its batch was opened cannot be submitted.
@@ -7,7 +7,7 @@ const TODAY = ((d) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toI
 // The reimbursement form's answers for a receipt with no BIR invoice: the shortest valid receipt.
 const F = { birInvoice: false, vendorAddress: 'Test Street, Test City', reasonForSpending: 'Test receipt', classification: 'fuel', chargeLocationId: 1 };
 
-const BASE = process.env.WEB ?? 'http://localhost:4000';
+const BASE = process.env.WEB ?? 'http://localhost:5173';
 const API = BASE + '/api';
 const PW = 'Reimsys#2026';
 let findings = 0, passes = 0;
@@ -35,11 +35,11 @@ const mk = async (c, payee, extra = {}) => (await raw('POST', '/receipts', { coo
 
 /* ================= 1. who can reach what ================= */
 console.log('\n1. Access control');
-const GET_ENDPOINTS = ['/me', '/me/sessions', '/me/activity', '/receipts', '/receipts/1', '/receipts/1/history', '/receipts/1/comments', '/receipts/1/evidence/1/file', '/receipts/export', '/receipts/encoders', '/documents/1/file', '/reports', '/reports/1/file', '/reports/1/data', '/reports/preview?from=2026-01-01&to=2026-12-31', '/users', '/users/1/sessions', '/roles', '/permissions', '/audit', '/audit/export', '/settings/mail', '/settings/email-templates', '/email-log', '/categories', '/dashboard', '/notifications', '/events', '/imports/template'];
+const GET_ENDPOINTS = ['/me', '/me/sessions', '/me/activity', '/receipts', '/receipts/1', '/receipts/1/history', '/receipts/1/comments', '/receipts/1/evidence/1/file', '/receipts/export', '/receipts/encoders', '/documents/1/file', '/reports', '/reports/1/file', '/reports/1/data', '/reports/preview?from=2026-01-01&to=2026-12-31', '/users', '/users/1/sessions', '/roles', '/permissions', '/audit', '/audit/export', '/settings/mail', '/settings/email-templates', '/email-log', '/categories', '/dashboard', '/notifications', '/events'];
 const open = [];
 for (const p of GET_ENDPOINTS) { const r = await raw('GET', p); if (r.status !== 401) open.push(`${p} -> ${r.status}`); }
 check('every data endpoint refuses someone who is not signed in', !open.length, open.join('; '));
-const POSTS = [['POST', '/receipts'], ['POST', '/receipts/1/submit'], ['POST', '/receipts/1/approve'], ['POST', '/receipts/bulk'], ['POST', '/users'], ['PUT', '/roles/1/permissions'], ['POST', '/reports'], ['PUT', '/settings/mail'], ['POST', '/email-log/test'], ['POST', '/notifications/read'], ['POST', '/imports']];
+const POSTS = [['POST', '/receipts'], ['POST', '/receipts/1/submit'], ['POST', '/receipts/1/approve'], ['POST', '/receipts/bulk'], ['POST', '/users'], ['PUT', '/roles/1/permissions'], ['POST', '/reports'], ['PUT', '/settings/mail'], ['POST', '/email-log/test'], ['POST', '/notifications/read']];
 const openP = [];
 for (const [m, p] of POSTS) { const r = await raw(m, p, { body: {} }); if (r.status !== 401) openP.push(`${m} ${p} -> ${r.status}`); }
 check('and every action endpoint too', !openP.length, openP.join('; '));

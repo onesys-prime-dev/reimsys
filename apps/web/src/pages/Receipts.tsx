@@ -5,6 +5,7 @@ import { BULK_MAX, RECEIPT_STATUSES, STATUS_LABEL, TRANSACTION_LABEL, TRANSACTIO
 import { ago, api, errMsg, fmtDate, fmtDateTime, money } from '../api';
 import { useAuth } from '../auth';
 import { DraftList, type DraftRow } from '../components/DraftList';
+import { ExportButton } from '../components/ExportPreview';
 import type { ReceiptBrief } from '../types';
 import { Empty, Icon, Modal, StatusPill, useToast } from '../ui';
 
@@ -94,8 +95,7 @@ export function ReceiptsPage() {
       <div className="ph">
         <div><h1>{own ? 'My receipts' : 'Receipts'}</h1><p>{own ? 'Everything you have encoded.' : 'Open a record to review its evidence.'}</p></div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          {can('receipt.import') && <Link className="btn" to="/receipts/import"><Icon name="upload" size={18} />Import</Link>}
-          <a className="btn" href={`/api/receipts/export?format=xlsx&${exportQs}`}><Icon name="download" size={18} />Export</a>
+          <ExportButton path="/receipts/export" qs={`format=xlsx&${exportQs}`} label="Export" testId="export-receipts"><Icon name="download" size={18} />Export</ExportButton>
           {can('receipt.create') && <Link className="btn pri" to="/receipts/new"><Icon name="plus" size={18} />New receipt</Link>}
         </div>
       </div>

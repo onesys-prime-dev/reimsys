@@ -149,22 +149,10 @@ await step(ana, 'list: search, chips, export', async (p) => {
   await p.click('.chip:has-text("Approved")'); await p.waitForTimeout(500);
   const bad = await p.locator('a.row .pill:not(:has-text("Approved"))').count();
   if (bad) flag('medref', 'chips', 'Approved filter showed other statuses');
-  const [dl] = await Promise.all([p.waitForEvent('download'), p.click('a:has-text("Export")')]);
+  const [dl] = await Promise.all([p.waitForEvent('download'), (async () => { await p.click('[data-testid=export-receipts]'); await p.click('[data-testid=export-confirm]'); })()]);
   const f = path.join(OUT, dl.suggestedFilename()); await dl.saveAs(f);
   if (fs.readFileSync(f).subarray(0, 2).toString() !== 'PK') flag('medref', 'export', 'XLSX export is not a valid xlsx file');
 });
-
-await step(ana, 'import with problems', async (p) => {
-  await p.goto('/receipts/import'); await p.waitForSelector('.drop');
-  await p.setInputFiles('.drop input[type=file]', file('bad.csv', 'payee,receipt_date,amount,category\nOk Store ' + stamp + ',2026-10-10,10.50,Medicine\n,2026-10-10,5,Medicine\nNo Cat,2026-10-10,5,Foo\nBad Date,10/10/2026,5,Medicine\n'));
-  await p.waitForSelector('text=rows are ready to import');
-  if (!(await visible(p, 'text=2 rows have problems'))) flag('medref', 'import', 'expected 2 problem rows, got: ' + (await p.locator('.callout').first().innerText()).replace(/\n/g, ' '));
-  await p.click('button:has-text("Import 2 drafts")'); await p.waitForURL(/\/receipts$/);
-  await p.setInputFiles('input[type=file]', []).catch(() => {});
-  await p.goto('/receipts/import');
-  await p.setInputFiles('.drop input[type=file]', file('wrong.csv', 'a,b\n1,2\n'));
-  await p.waitForSelector('.toast:has-text("Missing")', { timeout: 5000 }).catch(() => flag('medref', 'import', 'file with wrong columns gave no clear message'));
-}, [400]);
 
 await step(ana, 'profile', async (p) => {
   await p.goto('/profile'); await p.waitForSelector('.tabs');
@@ -253,7 +241,7 @@ await step(paolo, 'disapprove needs a reason, then approve a different one', asy
 });
 await step(paolo, 'report view', async (p) => {
   await p.goto('/reports'); await p.waitForSelector('text=approved record');
-  await p.click('button:has-text("CSV") >> nth=0'); await p.click('button:has-text("Generate CSV")'); await p.waitForURL(/\/reports\/\d+$/);
+  await p.click('button:has-text("CSV") >> nth=0'); await p.click('button:has-text("Generate CSV")'); const [dl] = await Promise.all([p.waitForEvent('download', { timeout: 30000 }), p.click('[data-testid=report-confirm]')]); if (!dl.suggestedFilename().endsWith('.csv')) flag('approver', 'report', 'the confirmed report did not download as a CSV: ' + dl.suggestedFilename()); await p.waitForSelector('.rep-row a:has-text("View")'); await p.click('.rep-row a:has-text("View") >> nth=0'); await p.waitForURL(/\/reports\/\d+$/);
   await p.waitForSelector('tbody tr'); await shot(p, 'x-report');
   const total = await p.locator('.tile.alert b').innerText();
   const sum = (await p.locator('tbody tr td:last-child').allInnerTexts()).reduce((s, t) => s + Number(t.replace(/[₱,]/g, '')), 0);
@@ -292,21 +280,21 @@ await step(admin, 'permissions matrix', async (p) => {
   await p.click('button[role=tab]:has-text("Roles and permissions")'); await p.waitForSelector('.matrix');
   const locked = await p.locator('.matrix input:disabled').count();
   if (locked < 4) flag('admin', 'matrix', `expected at least 4 locked checkboxes, found ${locked}`);
-  const box = p.locator('input[aria-label="Import CSV or XLSX for Checker"]');
+  const box = p.locator('input[aria-label="Create and edit own receipts for Checker"]');
   const was = await box.isChecked();
   await box.click();
   if (!(await visible(p, '.savebar'))) flag('admin', 'matrix', 'no save bar after changing a permission');
   await p.click('button:has-text("Discard")');
   if ((await box.isChecked()) !== was) flag('admin', 'matrix', 'Discard did not revert the checkbox');
   await box.click(); await p.click('button:has-text("Save changes")'); await p.waitForSelector('.toast:has-text("Permissions saved")');
-  // Liza should now see the Import button
+  // Liza should now see the New receipt button
   await liza.page.goto('/receipts'); await liza.page.waitForTimeout(1500);
-  if (!(await visible(liza.page, 'a:has-text("Import")'))) flag('checker', 'permission change', 'granted permission did not show up for the checker');
+  if (!(await visible(liza.page, 'a:has-text("New receipt")'))) flag('checker', 'permission change', 'granted permission did not show up for the checker');
   // revert
   await p.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 8000 }); await box.click(); await p.click('button:has-text("Save changes")'); await p.waitForSelector('.toast:has-text("Permissions saved")');
   await p.waitForTimeout(500);
   await liza.page.goto('/receipts'); await liza.page.waitForTimeout(1200);
-  if (await visible(liza.page, 'a:has-text("Import")')) flag('checker', 'permission change', 'revoked permission is still active');
+  if (await visible(liza.page, 'a:has-text("New receipt")')) flag('checker', 'permission change', 'revoked permission is still active');
 });
 await step(admin, 'company details', async (p) => {
   await p.click('button[role=tab]:has-text("Company")'); await p.waitForSelector('text=Company on the invoice');
@@ -324,7 +312,7 @@ await step(admin, 'audit and emails', async (p) => {
   await p.goto('/audit'); await p.waitForSelector('.aud');
   await p.fill('input[aria-label="Search audit log"]', 'QA Tester'); await p.waitForTimeout(800);
   await p.click('.aud-h >> nth=0'); await p.waitForSelector('.aud-d');
-  const [dl] = await Promise.all([p.waitForEvent('download'), p.click('a:has-text("Export CSV")')]);
+  const [dl] = await Promise.all([p.waitForEvent('download'), (async () => { await p.click('[data-testid=export-audit]'); await p.click('[data-testid=export-confirm]'); })()]);
   const f = path.join(OUT, dl.suggestedFilename()); await dl.saveAs(f);
   if (!fs.readFileSync(f, 'utf8').includes('Time,Person')) flag('admin', 'audit export', 'CSV header missing');
   await p.click('button[role=tab]:has-text("Emails")'); await p.waitForSelector('.pref');

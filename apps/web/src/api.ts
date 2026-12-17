@@ -72,6 +72,16 @@ export function ago(iso: string | null) {
 }
 
 /** Loads a file in a hidden frame and opens the browser print dialog. Same-origin only. */
+/** Starts the download of a file the server makes. The page stays where it is. */
+export function downloadFile(url: string) {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = '';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
 export function printUrl(url: string) {
   const f = document.createElement('iframe');
   f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';

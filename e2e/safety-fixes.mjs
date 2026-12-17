@@ -1,14 +1,12 @@
 // Gaps found by reading the whole system, each one now closed: who may act on a higher account, the sign-in lock under many guesses at once,
-// impossible dates, odd import files, an import that failed half way, copying a receipt whose file is gone, editing while submitting,
+// impossible dates, copying a receipt whose file is gone, editing while submitting,
 // old password links, and what a profile photo really is.
 // Needs the API (4000, started with RATE_LIMIT_OFF=1), the seeded users and the MySQL tools of XAMPP. Run from the project folder: node e2e/safety-fixes.mjs
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { B, F, H, ORIGIN, PNG, call, checker, login, loginAll, makeDraft, today } from './payment-helpers.mjs';
 
-const ExcelJS = createRequire(new URL('../apps/api/package.json', import.meta.url))('exceljs');
 const { ok, done } = checker();
 const U = await loginAll();
 const boss = await login('manager@example.com');
@@ -87,40 +85,6 @@ const bad = await call(U.ana, 'POST', '/receipts', { payee: 'Bad date ' + stamp,
 ok('February 30 is refused, not saved as March 2', bad.s === 400 && /valid date/i.test(bad.d?.error?.message ?? ''));
 ok('a real leap day is accepted', (await call(U.ana, 'POST', '/receipts', { payee: 'Leap day ' + stamp, receiptDate: '2024-02-29', amount: 10, ...F })).s === 201);
 ok('the list refuses an impossible date filter', (await call(U.ana, 'GET', '/receipts?from=2026-04-31')).s === 400);
-const dated = await upload(U.ana, '/imports', 'file', Buffer.from(`payee,receipt_date,amount\nShop ${stamp},2026-02-30,100\n`), 'dates.csv', 'text/csv');
-ok('an import row with an impossible date is listed as a problem', dated.s === 201 && dated.d.validRows === 0 && /date/i.test(dated.d.errors[0]?.message ?? ''));
-
-console.log('\nFiles that are not quite right');
-const book = new ExcelJS.Workbook();
-const sheet = book.addWorksheet('Receipts');
-for (const [cell, v] of [['B1', 'vendor'], ['D1', 'invoice_date'], ['E1', 'gross_amount'], ['B2', 'Gap Shop ' + stamp], ['D2', today()], ['E2', 120]]) sheet.getCell(cell).value = v;
-const gaps = await upload(U.ana, '/imports', 'file', Buffer.from(await book.xlsx.writeBuffer()), 'gaps.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-ok('an Excel file with empty header cells is read', gaps.s === 201 && gaps.d.validRows === 1 && gaps.d.preview[0].payee === 'Gap Shop ' + stamp && gaps.d.preview[0].amount === 120);
-const quote = await upload(U.ana, '/imports', 'file', Buffer.from('payee,receipt_date,amount\n"Open quote,2026-10-01,1\n'), 'quote.csv', 'text/csv');
-ok('a CSV with an unclosed quote says so', quote.s === 400 && /quote/i.test(quote.d?.error?.message ?? ''));
-// A well formed zip that is no workbook: only the end record, listing nothing.
-const hollow = Buffer.concat([Buffer.from([0x50, 0x4b, 0x05, 0x06]), Buffer.alloc(18)]);
-for (const [label, buf] of [['an empty zip', hollow], ['text named .xlsx', Buffer.from('not a spreadsheet at all, just some words')]]) {
-  const r = await upload(U.ana, '/imports', 'file', buf, 'broken.xlsx', 'application/octet-stream');
-  ok(`${label} is refused politely`, r.s === 400 && !!r.d?.error?.message);
-}
-
-console.log('\nAn import that fails while saving');
-const placeName = 'Fix Place ' + stamp;
-const place = (await call(U.admin, 'POST', '/charge-locations', { hospital: placeName })).d.location;
-const preview = await upload(U.ana, '/imports', 'file', Buffer.from(`vendor,invoice_date,gross_amount,bir_invoice,vendor_address,reason_for_spending,classification,charge_location\nRetry Shop ${stamp},${today()},100,no,Test City,Retry test,fuel,${placeName}\n`), 'retry.csv', 'text/csv');
-ok('the row is ready to import', preview.s === 201 && preview.d.validRows === 1);
-// Between preview and confirm the place disappears, so saving the receipt fails.
-sql(`DELETE FROM chargelocation WHERE id = ${place.id}`);
-const failed = await call(U.ana, 'POST', `/imports/${preview.d.id}/confirm`);
-ok('saving fails', failed.s >= 400);
-sql(`INSERT INTO chargelocation (id, name, hospital, isActive, sortOrder, createdAt) VALUES (${place.id}, '${placeName}', '${placeName}', 1, 999, UTC_TIMESTAMP(3))`);
-const again = await call(U.ana, 'POST', `/imports/${preview.d.id}/confirm`);
-ok('and the same import can be confirmed again', again.s === 200 && again.d.created === 1);
-ok('but only once', (await call(U.ana, 'POST', `/imports/${preview.d.id}/confirm`)).s === 409);
-const twice = await upload(U.ana, '/imports', 'file', Buffer.from(`payee,receipt_date,amount\nDouble ${stamp},${today()},5\n`), 'double.csv', 'text/csv');
-const both = await Promise.all([1, 2].map(() => call(U.ana, 'POST', `/imports/${twice.d.id}/confirm`)));
-ok('two confirms at once import once', both.map((r) => r.s).sort().join() === '200,409' && (await call(U.ana, 'GET', `/receipts?q=${encodeURIComponent('Double ' + stamp)}`)).d.total === 1);
 
 console.log('\nCopying a receipt whose file is gone');
 let r = await makeDraft(U, 'ana', 'Copy gone', 90);
@@ -218,8 +182,7 @@ const shown = await fetch(`${B}/users/${mislabelled.d?.user?.id}/photo`, { heade
 ok('a JPG called a PNG is kept as what it is', mislabelled.s === 200 && shown.headers.get('content-type') === 'image/jpeg');
 await call(U.mark, 'DELETE', '/me/photo');
 
-// What this run added stops showing up: its place to charge and its throwaway people are switched off.
-await call(U.admin, 'PATCH', `/charge-locations/${place.id}`, { isActive: false });
+// What this run added stops showing up: its throwaway people are switched off.
 for (const u of (await call(U.admin, 'GET', `/users?q=${encodeURIComponent(stamp)}&active=true`)).d.users.filter((x) => x.email.startsWith('fix.'))) await call(U.admin, 'PATCH', `/users/${u.id}`, { isActive: false });
 
 done();

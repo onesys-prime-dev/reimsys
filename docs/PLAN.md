@@ -5,7 +5,7 @@ Visual references: `docs/REIMSYS BUILD PLAN.html` (diagrams) and `docs/REIMSYS U
 
 ## 1. Scope
 
-**In v1:** Med Ref encodes receipts + evidence, Checker verifies, Approver decides. Audit on every action, email and in-app notifications, multi-user access with ranking, monitoring views, CSV/XLSX import and export, evidence upload/view/download/print, reimbursement document per approved receipt, approved-only liquidation reports (PDF/XLSX/CSV), profile page, access control page, responsive UI (phone + PC).
+**In v1:** Med Ref encodes receipts + evidence, Checker verifies, Approver decides. Audit on every action, email and in-app notifications, multi-user access with ranking, monitoring views, CSV/XLSX export, evidence upload/view/download/print, reimbursement document per approved receipt, approved-only liquidation reports (PDF/XLSX/CSV), profile page, access control page, responsive UI (phone + PC).
 
 **Not in v1:** Accounting role (design leaves room for it), per-user permission overrides, second-level approval.
 
@@ -770,7 +770,7 @@ Each Med Ref has their own batch. They open it, send receipts into it and close 
 ### Decided before building
 - The Close rule is as written above: not empty, and no unsubmitted draft dated on or after the opening day.
 - A receipt bought on the closing day, after closing, follows the date rule: if the next batch is opened on a later day, it needs a request there.
-- Admins import past receipts without the date rule.
+- (Until 2026-12-17 admins could import past receipts without the date rule. The import is gone: an older receipt now needs the Med Ref to ask an admin to allow it.)
 - Receipts not yet submitted at go-live are accepted once without a request.
 
 ### Added while building
@@ -793,6 +793,23 @@ A Med Ref sends one meal receipt a day, on the day of the meal, at any time of t
 - **Settings → Meal receipts:** how many a day (0 turns the rule off), which classifications count, and how many days after the meal one can still be sent (0 by default).
 - **What counts:** sent and not disapproved. A returned receipt keeps its place and is not late when fixed. A draft holds no place; withdrawing gives it up. An accepted extra meal takes nobody's place.
 - **An admin's acceptance** is shown as *Extra meal* or *Late meal* with the Med Ref's reason, and is dropped if the date or the meal classification changes. The request counts as sent on the day it was made, however long the answer takes.
-- **Not held back:** receipts saved before the rule (once, while the date and classification stay) and receipts an admin imports.
+- **Not held back:** receipts saved before the rule (once, while the date and classification stay) and receipts an admin imported (the import was removed on 2026-12-17).
 - Code: `packages/shared/src/mealRule.ts` (the rule), `apps/api/src/lib/meals.ts`. Migration `20261209000000_meal_limit` adds columns only, so `prisma migrate deploy` is the whole upgrade.
 - Tests: `packages/shared/test/mealRule.test.ts`, `e2e/meal-limit.mjs` (needs `MYSQL` set to a test database's client).
+
+## The CSV / XLSX import was removed (2026-12-17)
+
+Receipts are made on the form only. The real system had never used the import (no saved imports, none in the audit log).
+
+- **Gone:** the Import page and its button, the `/api/imports` routes, the `receipt.import` right, the zip-safety check for spreadsheets (`zipGuard.ts`) and the `csv-parse` library. Migration `20261217000000_remove_import` deletes the right from every role and drops the `importjob` table.
+- **Kept:** export (receipts, batch, payments, audit), reports, and the two columns `dateRuleExempt` and `mealExempt`, which only receipts saved before the rules still carry.
+- **Older docs:** the original build plan and UI mock still describe the import as it was first designed.
+- **Upgrade:** `prisma migrate deploy` is the whole database upgrade. Take a dump first on a system with data.
+
+## Exports show a preview first (2026-12-17)
+
+All four exports (receipts list, batch page, payments on Ready to pay, audit log) open a window before anything downloads: file type and name, number of rows, total amount, the time it was made, the first 10 rows of the main columns, and a warning when the file would be cut at the row limit (20,000; audit log 50,000). The only buttons are **Cancel** and **Confirm and download**.
+
+- The preview and the file are made by the same function on the server (`receiptSheet`, `paymentSheet`, `auditSheet`), so they cannot differ in what they hold. The preview endpoints are `GET …/export/preview`; they use the same filters and the same rights as the download.
+- Only the download is written in the audit log (`receipt.exported`, `payment.exported`). Looking at a preview is not logged. The audit log export has never been logged itself.
+- The file is made when Confirm is pressed, so it can differ from the preview if receipts changed in between. The preview says when it was made.

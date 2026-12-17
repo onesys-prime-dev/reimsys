@@ -1,5 +1,5 @@
 // The daily meal receipt limit, through the API and in Chrome: one meal receipt a day sent on the day, the request to an admin for a
-// second or a late one, returned and withdrawn receipts, two sends at once, the admin's settings, and imports.
+// second or a late one, returned and withdrawn receipts, two sends at once and the admin's settings.
 // Needs the API (4000) with the built web app or the web app (5173), the seed, the Settings at their defaults, no meal receipt sent today
 // by the demo Med Refs, and MYSQL pointing at that test database's client. It changes settings and dates directly, so use it on a test
 // database only. Usage: MYSQL=... node e2e/meal-limit.mjs [screenshot-dir]
@@ -214,22 +214,15 @@ try {
   ok('once asked about, closing only warns about the waiting request', err(cl2) === 'REQUESTS_WAITING', JSON.stringify(cl2.d));
   ok('and can go ahead', (await call(U.ana, 'POST', `/batches/${b.id}/close`, { cancelRequests: true })).s === 200 && (await get('ana', c1)).lateRequest === null);
 
-  console.log('\nAn import by an admin');
-  const place = 'Makati Medical Center';
-  const csvIn = `vendor,invoice_date,gross_amount,bir_invoice,vendor_address,reason_for_spending,classification,charge_location,encoder_email\nImported meal ${tag},${today()},99,no,Cebu,Team lunch,meal - personal,${place},ana.reyes@example.com\n`;
-  const form = new FormData();
-  form.append('file', new Blob([csvIn], { type: 'text/csv' }), 'meals.csv');
-  const prev = await (await fetch(`${B}/imports`, { method: 'POST', headers: H(U.admin, false), body: form })).json();
-  const jobId = prev.job?.id ?? prev.id ?? prev.jobId;
-  const conf = await call(U.admin, 'POST', `/imports/${jobId}/confirm`, {});
-  ok('the admin can import a meal for today', conf.s === 200 && conf.d.created === 1, JSON.stringify([prev, conf.d]));
-  const imported = (await call(U.ana, 'GET', `/receipts?q=${encodeURIComponent('Imported meal ' + word)}`)).d.items[0];
-  if (imported) {
+  console.log('\nA meal the rule does not hold back');
+  const freeMeal = (await call(U.ana, 'POST', '/receipts', { payee: `Free meal ${tag}`, receiptDate: today(), amount: 99, birInvoice: false, vendorAddress: 'Cebu', reasonForSpending: 'Team lunch', classification: 'meal_personal', chargeLocationId: 1 })).d.receipt;
+  sql(`UPDATE receipt SET mealExempt = 1 WHERE id = ${freeMeal.id}`);
+  {
     const f = new FormData();
-    f.append('files', new Blob([Buffer.concat([PNG, Buffer.from('imported' + tag)])], { type: 'image/png' }), 'receipt.png');
-    await fetch(`${B}/receipts/${imported.id}/evidence`, { method: 'POST', headers: H(U.ana, false), body: f });
-    const si = await send('ana', imported);
-    ok('and the Med Ref sends it although the day is taken', si.s === 200, JSON.stringify(si.d));
+    f.append('files', new Blob([Buffer.concat([PNG, Buffer.from('free' + tag)])], { type: 'image/png' }), 'receipt.png');
+    await fetch(`${B}/receipts/${freeMeal.id}/evidence`, { method: 'POST', headers: H(U.ana, false), body: f });
+    const si = await send('ana', freeMeal);
+    ok('the Med Ref sends it although the day is taken', si.s === 200, JSON.stringify(si.d));
   }
 
   console.log('\nIn the browser');

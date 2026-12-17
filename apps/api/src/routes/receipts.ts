@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import multer from 'multer';
 import rateLimit from 'express-rate-limit';
 import ExcelJS from 'exceljs';
@@ -29,6 +29,7 @@ import { assertOwner, typeLabel, dateOnly, dueText, filterWhere, loadVisible, re
 import { nextDocNo, nextReceiptRef } from '../lib/sequence.js';
 import { copyFile, readFile, removeFile, saveFile, sha256Of, sniff } from '../lib/storage.js';
 import { toCsv } from '../lib/reports.js';
+import { sheetPreview } from '../lib/exportPreview.js';
 import { requireAuth, requirePerm } from '../middleware/auth.js';
 
 export const receiptsRouter = Router();
@@ -97,16 +98,40 @@ receiptsRouter.get('/encoders', async (req, res) => {
   res.json({ people: rows.map((r) => r.encoder).sort((a, b) => a.name.localeCompare(b.name)) });
 });
 
-receiptsRouter.get('/export', async (req, res) => {
-  const format = req.query.format === 'xlsx' ? 'xlsx' : 'csv';
+const EXPORT_CAP = 20000;
+const receiptFormat = (req: Request) => (req.query.format === 'xlsx' ? 'xlsx' : 'csv');
+const receiptFile = (format: string) => `receipts-${new Date().toISOString().slice(0, 10)}.${format}`;
+
+/** The rows of the receipt export. The preview and the file are both made from this, so they cannot differ. */
+async function receiptSheet(req: Request) {
   const q = listQuerySchema.parse({ ...req.query, page: 1, pageSize: 100 });
   const where: Prisma.ReceiptWhereInput = { AND: [visibleWhere(req.auth!), await filterWhere(q)] };
-  const rows = await prisma.receipt.findMany({ where, include: receiptInclude, orderBy: { id: 'asc' }, take: 20000 });
+  const [found, rows] = await Promise.all([
+    prisma.receipt.count({ where }),
+    prisma.receipt.findMany({ where, include: receiptInclude, orderBy: { id: 'asc' }, take: EXPORT_CAP }),
+  ]);
   // The questions an administrator added, one column each (a retired one only if a receipt here has an answer to it).
   const extraQs = formConfig().questions.filter((q) => q.active || rows.some((r) => parseAnswers(r.extraAnswers)[q.id]));
   const head = ['Reference', 'Status', 'Invoice date', 'Invoice no.', 'Vendor', 'Vendor TIN', 'Vendor address', 'Type', 'BIR invoice', 'Gross amount (PHP)', 'VAT type', 'Vatable amount', 'VAT amount', 'Tax withheld', 'Withholding rate %', 'Withholding amount', 'Classification', 'Reason for spending', 'Description', 'Encoded by', 'Document no.', 'Payment no.', 'Paid on', 'Amount paid (PHP)', 'VAT-exempt amount', 'Discount', 'Where to charge', 'Batch', 'Added late', 'Net amount (PHP)', 'Meal accepted', ...extraQs.map((q) => q.label)];
   const data = rows.map((r) => [r.refNo, r.status, dateOnly(r.receiptDate), r.invoiceNo ?? '', r.payee, r.vendorTin ?? '', r.vendorAddress ?? '', typeLabel(r), yn(r.birInvoice), Number(r.amount), r.vatType ? VAT_LABEL[r.vatType as keyof typeof VAT_LABEL] ?? r.vatType : '', num(r.vatableAmount), num(r.vatAmount), yn(r.withheld), num(r.whtRate), num(r.whtAmount), classificationText(r.classification, r.classificationOther), r.reasonForSpending ?? '', r.description ?? '', r.encoder.name, r.document?.docNo ?? '', r.payment?.paymentNo ?? '', r.payment ? dateOnly(r.payment.paidOn) : '', num(r.paidAmount), num(r.vatExemptAmount), num(r.discountAmount), r.chargeLocation?.name ?? '', r.batch?.code ?? '', r.batchLateNote ? `Yes: ${r.batchLateNote}` : '', toPay(r), r.mealException ? `${MEAL_EXCEPTION_LABEL[r.mealException as MealException]}: ${r.mealNote ?? ''}` : '', ...extraQs.map((q) => { const v = parseAnswers(r.extraAnswers)[q.id]; return v ? answerText(q, v) : ''; })]);
-  await audit(req, { action: 'receipt.exported', entityType: 'export', summary: `exported ${rows.length} receipt${rows.length === 1 ? '' : 's'} as ${format.toUpperCase()}` });
+  return { head, data, found };
+}
+
+/** What the screen shows before the file is downloaded. Nothing is logged: only the download is. */
+receiptsRouter.get('/export/preview', async (req, res) => {
+  const format = receiptFormat(req);
+  const { head, data, found } = await receiptSheet(req);
+  res.json(sheetPreview({
+    format, filename: receiptFile(format), head, data, found, cap: EXPORT_CAP,
+    show: ['Reference', 'Status', 'Invoice date', 'Vendor', 'Gross amount (PHP)', 'Net amount (PHP)', 'Batch'],
+    total: { column: 'Gross amount (PHP)', label: 'Gross total' },
+  }));
+});
+
+receiptsRouter.get('/export', async (req, res) => {
+  const format = receiptFormat(req);
+  const { head, data } = await receiptSheet(req);
+  await audit(req, { action: 'receipt.exported', entityType: 'export', summary: `exported ${data.length} receipt${data.length === 1 ? '' : 's'} as ${format.toUpperCase()}` });
   const stamp = new Date().toISOString().slice(0, 10);
   if (format === 'csv') {
     res.type('text/csv').attachment(`receipts-${stamp}.csv`).send(toCsv([head, ...data]));

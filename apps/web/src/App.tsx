@@ -20,7 +20,6 @@ import { ReceiptsPage } from './pages/Receipts';
 // Screens most people open rarely load on demand, so the first page is much smaller.
 const AccessPage = lazy(() => import('./pages/Access').then((m) => ({ default: m.AccessPage })));
 const AuditPage = lazy(() => import('./pages/Audit').then((m) => ({ default: m.AuditPage })));
-const ImportPage = lazy(() => import('./pages/Import').then((m) => ({ default: m.ImportPage })));
 const ProfilePage = lazy(() => import('./pages/Profile').then((m) => ({ default: m.ProfilePage })));
 const ReceiptFormPage = lazy(() => import('./pages/ReceiptForm').then((m) => ({ default: m.ReceiptFormPage })));
 const ReportsPage = lazy(() => import('./pages/Reports').then((m) => ({ default: m.ReportsPage })));
@@ -37,7 +36,6 @@ function titleFor(path: string, ownBatchOnly: boolean) {
   if (path === '/batches' && ownBatchOnly) return 'My batch';
   if (path === '/') return 'Dashboard';
   if (path === '/receipts/new') return 'New receipt';
-  if (path === '/receipts/import') return 'Import receipts';
   if (path.startsWith('/reports/')) return 'Report';
   if (path.startsWith('/batches/')) return 'Batch';
   if (path.startsWith('/receipts/')) return path.endsWith('/edit') ? 'Edit receipt' : 'Receipt';
@@ -100,7 +98,8 @@ function Shell() {
             <Route path="/tax-impact" element={<TaxImpactPage />} />
             <Route path="/receipts" element={<ReceiptsPage />} />
             <Route path="/receipts/new" element={can('receipt.create') ? <ReceiptFormPage /> : <Navigate to="/receipts" replace />} />
-            <Route path="/receipts/import" element={can('receipt.import') ? <ImportPage /> : <Navigate to="/receipts" replace />} />
+            {/* The import page is gone; an old bookmark goes to the list instead of a receipt called "import". */}
+            <Route path="/receipts/import" element={<Navigate to="/receipts" replace />} />
             <Route path="/receipts/:id" element={<ReceiptDetailPage />} />
             <Route path="/receipts/:id/edit" element={<ReceiptFormPage />} />
             <Route path="/pay" element={can('payment.mark') ? <ReadyToPayPage /> : <Navigate to="/" replace />} />

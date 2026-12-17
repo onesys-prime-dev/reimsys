@@ -508,21 +508,6 @@ model LiquidationReport {
   @@map("liquidationreport")
 }
 
-model ImportJob {
-  id          Int       @id @default(autoincrement())
-  userId      Int
-  fileName    String    @db.VarChar(200)
-  status      String    @default("previewed") @db.VarChar(12)
-  rows        String    @db.LongText
-  errors      String    @db.LongText
-  totalRows   Int
-  validRows   Int
-  createdAt   DateTime  @default(now())
-  confirmedAt DateTime?
-
-  @@map("importjob")
-}
-
 model Sequence {
   key   String @id @db.VarChar(40)
   value Int

@@ -100,7 +100,6 @@ export function HelpPage() {
         <li>A white receipt on a white desk is hard to see: put something darker under it.</li>
         <li>Long tickets: take the whole ticket. You can add more pages to the same receipt.</li>
       </ul>
-      {can('receipt.import') && <p>Many receipts at once? <Link to="/receipts/import">Import</Link> a CSV or Excel file. You see a preview and any errors before anything is saved.</p>}
     </Guide>,
   );
 
@@ -144,7 +143,7 @@ export function HelpPage() {
         <>The Med Ref gets an email. The receipts become <b>Paid</b> and cannot be edited.</>,
       ]} />
       <p>Paid by mistake? <b>Reverse payment</b> (a reason is required) puts the receipt back to Approved, and the original payment stays on record.</p>
-      <p>For your books, open <b>Ready to pay</b> and use <b>Export payments</b> to download what was paid in a period.</p>
+      <p>For your books, open <b>Ready to pay</b> and use <b>Export payments</b> to download what was paid in a period. Every export shows a preview first (how many rows, the total, the first few rows); nothing downloads until you press <b>Confirm and download</b>.</p>
     </Guide>,
   );
 

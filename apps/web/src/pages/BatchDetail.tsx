@@ -5,6 +5,7 @@ import { BATCH_STEP_LABEL, MEAL_EXCEPTION_LABEL, RECEIPT_STATUSES, STATUS_LABEL,
 import { api, errMsg, fmtDateTime, money } from '../api';
 import { useAuth } from '../auth';
 import { CloseBatchDialog, refreshBatches } from '../components/MyBatch';
+import { ExportButton } from '../components/ExportPreview';
 import { PayDialog } from '../components/PayDialog';
 import type { BatchDetail, BatchStep } from '../types';
 import { Empty, Icon, Modal, useToast } from '../ui';
@@ -84,7 +85,7 @@ export function BatchDetailPage() {
           {b.steps.includes('pay') && b.payable.length > 0 && <button className="btn ok" onClick={() => setPaying(true)}><Icon name="wallet" size={18} />Pay {b.payable.length}</button>}
           {b.canClose && <button className="btn" onClick={() => setClosing(true)} data-testid="close-batch"><Icon name="check" size={18} />Close batch</button>}
           {b.canReopen && <button className="btn" onClick={() => setConfirmReopen(true)} data-testid="reopen-batch"><Icon name="undo" size={18} />Reopen</button>}
-          <a className="btn compact" href={`/api/receipts/export?format=xlsx&batchId=${b.id}`} aria-label="Export" title="Export"><Icon name="download" size={18} /><span>Export</span></a>
+          <ExportButton className="btn compact" path="/receipts/export" qs={`format=xlsx&batchId=${b.id}`} label="Export" testId="export-batch"><Icon name="download" size={18} /><span>Export</span></ExportButton>
         </div>
       </div>
 

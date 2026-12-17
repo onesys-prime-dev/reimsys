@@ -141,6 +141,8 @@ const previewOk = hasPayField && await acc.page.locator('.callout', { hasText: /
 ok('the report preview counts paid records', previewOk);
 if (previewOk) {
   await acc.page.click('button:has-text("Generate")');
+  await Promise.all([acc.page.waitForEvent('download', { timeout: 30000 }), acc.page.click('[data-testid=report-confirm]')]);
+  await acc.page.waitForSelector('.rep-row a:has-text("View")'); await acc.page.click('.rep-row a:has-text("View") >> nth=0');
   await acc.page.waitForURL(/\/reports\/\d+/);
   await acc.page.waitForSelector('th:has-text("Paid")');
   const view = await acc.page.locator('.tiles').innerText();
