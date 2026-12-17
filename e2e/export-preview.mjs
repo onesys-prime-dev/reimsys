@@ -155,6 +155,21 @@ await rica.click('[data-testid=export-cancel]');
 await rica.fill('details input[type=date] >> nth=0', '2099-01-01');
 ok('a backwards period keeps both export buttons off', await rica.locator('[data-testid=export-payments-csv]').isDisabled());
 
+console.log('\nWhen the file cannot be made');
+await admin.goto('/receipts');
+await admin.waitForSelector('[data-testid=export-receipts]');
+await admin.waitForTimeout(600);
+await admin.click('[data-testid=export-receipts]');
+await admin.waitForSelector('[data-testid=export-confirm]');
+await admin.route(/\/api\/receipts\/export\?/, (r) => r.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: { code: 'FORBIDDEN', message: 'You are not allowed to export that.' } }) }));
+let sawDownload = false; admin.once('download', () => { sawDownload = true; });
+await admin.click('[data-testid=export-confirm]');
+await admin.waitForSelector('[data-testid=export-failed]', { timeout: 10_000 });
+ok('a refused download says why, in the pop-up, and saves nothing', (await admin.locator('[data-testid=export-failed]').innerText()).includes('not allowed') && !sawDownload);
+ok('and the window stays open so it can be cancelled or tried again', (await modal(admin).count()) === 1 && !(await admin.locator('[data-testid=export-confirm]').isDisabled()));
+await admin.unroute(/\/api\/receipts\/export\?/);
+await admin.click('[data-testid=export-cancel]');
+
 console.log('\nThe Reports page asks before it makes a report');
 const rp = await call(U.admin, 'GET', `/reports/preview?from=${today()}&to=${today()}`);
 ok('the report preview lists the first records', rp.s === 200 && rp.d.count >= 3 && rp.d.sample.length === Math.min(10, rp.d.count) && rp.d.sample.every((r) => r.refNo && r.payee), JSON.stringify(rp.d).slice(0, 300));

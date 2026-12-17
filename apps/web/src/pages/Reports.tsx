@@ -89,7 +89,7 @@ export function ReportsPage() {
     },
     onSuccess: (d) => {
       qc.invalidateQueries({ queryKey: ['reports'] });
-      if (d.ready) { downloadFile(`/api/reports/${d.id}/file`); toast('Report ready. It is downloading.'); }
+      if (d.ready) downloadFile(`/api/reports/${d.id}/file`).then(() => toast('Report ready. It is downloading.'), (e) => toast(errMsg(e), 'bad'));
       else toast('The report is still being made. It will be under Past reports when ready.');
     },
     onError: (e) => { qc.invalidateQueries({ queryKey: ['reports'] }); toast(errMsg(e), 'bad'); },

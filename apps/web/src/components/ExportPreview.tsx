@@ -18,7 +18,12 @@ const plural = (n: number, one: string, many = one + 's') => `${n.toLocaleString
 export function ExportPreview({ path, qs, onClose }: { path: string; qs: string; onClose: () => void }) {
   const q = useQuery({ queryKey: ['export-preview', path, qs], queryFn: () => api<Preview>(`${path}/preview?${qs}`), gcTime: 0, staleTime: 0, retry: false });
   const p = q.data;
-  const confirm = () => { downloadFile(`/api${path}?${qs}`); onClose(); };
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const confirm = async () => {
+    setBusy(true); setFailed(null);
+    try { await downloadFile(`/api${path}?${qs}`); onClose(); } catch (e) { setFailed(errMsg(e)); setBusy(false); }
+  };
   return (
     <Modal title="Check the export" onClose={onClose} className="wide">
       {q.isPending && <p data-testid="export-loading">Getting the file ready to preview…</p>}
@@ -48,9 +53,10 @@ export function ExportPreview({ path, qs, onClose }: { path: string; qs: string;
             )}
         </div>
       )}
+      {failed && <div className="callout warn" role="alert" data-testid="export-failed"><Icon name="info" /><div><b>The file could not be downloaded</b><span>{failed}</span></div></div>}
       <div className="btns">
         <button type="button" className="btn" onClick={onClose} data-testid="export-cancel">Cancel</button>
-        {p && <button type="button" className="btn pri" onClick={confirm} data-testid="export-confirm"><Icon name="download" size={18} />Confirm and download</button>}
+        {p && <button type="button" className="btn pri" onClick={confirm} disabled={busy} data-testid="export-confirm"><Icon name="download" size={18} />{busy ? 'Downloading…' : 'Confirm and download'}</button>}
       </div>
     </Modal>
   );
