@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import multer from 'multer';
 import rateLimit from 'express-rate-limit';
 import ExcelJS from 'exceljs';
@@ -11,6 +11,7 @@ import { getPaymentMethods, savePaymentMethods } from '../lib/paymentMethods.js'
 import { dateOnly, deducted, receiptBrief, receiptInclude, toPay, visibleWhere } from '../lib/receipts.js';
 import { payableBatch } from '../lib/batches.js';
 import { toCsv } from '../lib/reports.js';
+import { sheetPreview } from '../lib/exportPreview.js';
 import { readFile } from '../lib/storage.js';
 import { recordPayments } from '../lib/payments.js';
 import { requireAuth, requirePerm } from '../middleware/auth.js';
@@ -89,22 +90,42 @@ const day = (v: unknown, label: string) => {
   return d;
 };
 
-/** One row per receipt paid in the period, ordered by payment date, as CSV or Excel. */
-paymentsRouter.get('/export', requirePerm('payment.mark'), async (req, res) => {
+const EXPORT_CAP = 20000;
+
+/** One row per receipt paid in the period, ordered by payment date. The preview and the file are both made from this. */
+async function paymentSheet(req: Request) {
   const from = day(req.query.from, 'The start date');
   const to = day(req.query.to, 'The end date');
   if (from > to) throw badRequest('The start date is after the end date.', 'BAD_PERIOD');
+  const where: Prisma.ReceiptWhereInput = { AND: [visibleWhere(req.auth!), { paymentId: { not: null }, payment: { paidOn: { gte: from, lte: to } } }] };
+  const found = await prisma.receipt.count({ where });
   const rows = await prisma.receipt.findMany({
-    where: { AND: [visibleWhere(req.auth!), { paymentId: { not: null }, payment: { paidOn: { gte: from, lte: to } } }] },
+    where,
     include: { payment: { include: { payee: { select: { name: true } }, recordedBy: { select: { name: true } } } }, batch: { select: { code: true } } },
-    take: 20000,
+    take: EXPORT_CAP,
   });
   rows.sort((a, b) => a.payment!.paidOn.getTime() - b.payment!.paidOn.getTime() || a.payment!.paymentNo.localeCompare(b.payment!.paymentNo) || a.id - b.id);
   // The last three explain a payment lower than the receipt, and give the accountant the tax that was held back.
   const head = ['Payment no.', 'Paid on', 'Method', 'Paid to', 'Receipt ref.', 'Vendor', 'Invoice no.', 'Invoice date', 'Receipt amount (PHP)', 'Amount paid (PHP)', 'Short-payment reason', 'Recorded by', 'Batch', 'Tax withheld (PHP)', 'Discount (PHP)', 'Net amount (PHP)'];
   const data = rows.map((r) => [r.payment!.paymentNo, dateOnly(r.payment!.paidOn), r.payment!.method, r.payment!.payee.name, r.refNo, r.payee, r.invoiceNo ?? '', dateOnly(r.receiptDate), Number(r.amount), Number(r.paidAmount ?? 0), r.paidShortReason ?? '', r.payment!.recordedBy.name, r.batch?.code ?? '', deducted(r).tax, deducted(r).discount, toPay(r)]);
-  await audit(req, { action: 'payment.exported', entityType: 'export', summary: `exported ${rows.length} paid receipt${rows.length === 1 ? '' : 's'} (${from.toISOString().slice(0, 10)} to ${to.toISOString().slice(0, 10)})` });
-  const name = `payments-${from.toISOString().slice(0, 10)}-to-${to.toISOString().slice(0, 10)}`;
+  return { head, data, found, name: `payments-${from.toISOString().slice(0, 10)}-to-${to.toISOString().slice(0, 10)}`, period: `${from.toISOString().slice(0, 10)} to ${to.toISOString().slice(0, 10)}` };
+}
+
+/** What the screen shows before the file is downloaded. Nothing is logged: only the download is. */
+paymentsRouter.get('/export/preview', requirePerm('payment.mark'), async (req, res) => {
+  const format = req.query.format === 'xlsx' ? 'xlsx' : 'csv';
+  const { head, data, found, name } = await paymentSheet(req);
+  res.json(sheetPreview({
+    format, filename: `${name}.${format}`, head, data, found, cap: EXPORT_CAP,
+    show: ['Payment no.', 'Paid on', 'Method', 'Vendor', 'Receipt ref.', 'Amount paid (PHP)'],
+    total: { column: 'Amount paid (PHP)', label: 'Total paid' },
+  }));
+});
+
+/** One row per receipt paid in the period, ordered by payment date, as CSV or Excel. */
+paymentsRouter.get('/export', requirePerm('payment.mark'), async (req, res) => {
+  const { head, data, name, period } = await paymentSheet(req);
+  await audit(req, { action: 'payment.exported', entityType: 'export', summary: `exported ${data.length} paid receipt${data.length === 1 ? '' : 's'} (${period})` });
   if (req.query.format !== 'xlsx') {
     res.type('text/csv').attachment(`${name}.csv`).send(toCsv([head, ...data]));
     return;

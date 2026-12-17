@@ -1,6 +1,7 @@
 // Checks the client's reimbursement form against a running API: required answers, warnings, the Checker's confirmation,
-// import and export columns, reports, the PDF and the company settings.
+// export columns, reports, the PDF and the company settings.
 // Usage: node e2e/client-form.mjs
+import { spawnSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 // Today where the tester is: an older receipt would need an admin before it could be submitted.
 const DAY = new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
@@ -102,32 +103,14 @@ check('the same vendor TIN and invoice no. is flagged as a possible duplicate', 
 console.log('\nEditing and the old receipts');
 const edit = await ana.req('PATCH', `/receipts/${r.id}`, full({ invoiceNo: 'E-' + stamp, vatAmount: 120 }));
 check('a draft can be edited', edit.status === 200 && edit.data.receipt.form.invoiceNo === 'E-' + stamp);
-const oldCsv = `payee,receipt_date,amount,category,description\nForm Test Old ${stamp},${DAY},150.25,Medicine,old template\n`;
-const oldFile = new FormData(); oldFile.append('file', new Blob([oldCsv], { type: 'text/csv' }), 'old.csv');
-const oldPv = await ana.req('POST', '/imports', oldFile);
-check('the old import template still works', oldPv.status === 201 && oldPv.data.validRows === 1, JSON.stringify(oldPv.data));
-await ana.post(`/imports/${oldPv.data.id}/confirm`);
-const legacy = (await ana.get(`/receipts?q=${encodeURIComponent('Form Test Old ' + stamp)}`)).data.items[0];
-check('an old-template receipt has no invoice answers yet', legacy && legacy.birInvoice === null);
-await ana.req('POST', `/receipts/${legacy.id}/evidence`, upload('legacy' + stamp));
-const lv = (await ana.get(`/receipts/${legacy.id}`)).data.receipt;
-check('and cannot be submitted until they are filled in', (await ana.post(`/receipts/${legacy.id}/submit`, { version: lv.version })).data?.error?.code === 'FORM_INCOMPLETE');
-
-console.log('\nThe full import template');
-const fullCsv = [
-  'vendor,invoice_date,invoice_no,vendor_tin,vendor_address,gross_amount,type,bir_invoice,invoice_under_company,company_check,reason_for_spending,classification,vat_type,vatable_amount,vat_amount,withheld,wht_rate,wht_amount,description',
-  `Form Test Import A ${stamp},${DAY},IMP-1,111-222-333-00000,Cebu City,1120,product,yes,yes,yes,Clinic supplies,Other: Clinic supplies,vatable,1000,120,no,,,ok`,
-  `Form Test Import B ${stamp},${DAY},,,Cebu City,350,,no,,,Water refills,meal,,,,,,,no invoice`,
-  `Form Test Import C ${stamp},${DAY},IMP-3,,,500,product,yes,yes,no,Supplies,fuel,vatable,400,48,no,,,missing TIN and unticked`,
-].join('\n') + '\n';
-const ff = new FormData(); ff.append('file', new Blob([fullCsv], { type: 'text/csv' }), 'full.csv');
-const fpv = await ana.req('POST', '/imports', ff);
-check('two rows are valid and the incomplete one is rejected with reasons', fpv.status === 201 && fpv.data.validRows === 2 && fpv.data.errorCount === 1 && /vendor_tin|company_check/.test(fpv.data.errors[0].message), JSON.stringify(fpv.data));
-await ana.post(`/imports/${fpv.data.id}/confirm`);
-const imported = (await ana.get(`/receipts?q=${encodeURIComponent('"Form Test Import A ' + stamp + '"')}`)).data.items[0];
-check('imported rows keep their invoice answers', imported?.invoiceNo === 'IMP-1' && imported.birInvoice === true && imported.transactionType === 'product');
-const importedFull = imported ? (await ana.get('/receipts/' + imported.id)).data.receipt : null;
-check('an imported "Other: ..." classification keeps its words', importedFull?.form?.classification === 'other' && importedFull.form.classificationOther === 'Clinic supplies', JSON.stringify(importedFull?.form));
+// A receipt saved before the invoice questions existed has no answers to them. Made here by emptying them in the test database.
+if (process.env.MYSQL) {
+  const old = (await ana.post('/receipts', full({ invoiceNo: 'L-' + stamp }))).data.receipt;
+  spawnSync(process.env.MYSQL, ['-uroot', 'reimsys', '-N', '-B', '-e', `UPDATE receipt SET birInvoice = NULL WHERE id = ${old.id}`]);
+  await ana.req('POST', `/receipts/${old.id}/evidence`, upload('legacy' + stamp));
+  const lv = (await ana.get(`/receipts/${old.id}`)).data.receipt;
+  check('a receipt with no invoice answers cannot be submitted until they are filled in', lv.form.birInvoice === null && (await ana.post(`/receipts/${old.id}/submit`, { version: lv.version })).data?.error?.code === 'FORM_INCOMPLETE');
+} else console.log('  skip  a receipt with no invoice answers (set MYSQL to the test database client)');
 
 console.log('\nThe Checker confirms the company details');
 r = edit.data.receipt;

@@ -4,7 +4,7 @@ const b = await chromium.launch({ channel: 'chrome' });
 const p = await b.newPage({ viewport: { width: 1280, height: 900 }, baseURL: 'http://localhost:5173' });
 await p.goto('/'); await p.fill('input[type=email]', 'ana.reyes@example.com'); await p.fill('input[type=password]', 'Reimsys#2026'); await p.click('button[type=submit]');
 await p.waitForSelector('.shell'); await p.goto('/reports'); await p.waitForSelector('text=approved record');
-await p.click('button:has-text("Generate PDF")'); await p.waitForURL(/\/reports\/\d+$/); await p.waitForSelector('tbody tr'); await p.waitForSelector('a:has-text("Download PDF")');
+await p.click('button:has-text("Generate PDF")'); await Promise.all([p.waitForEvent('download', { timeout: 30000 }), p.click('[data-testid=report-confirm]')]); await p.waitForSelector('.rep-row a:has-text("View")'); await p.click('.rep-row a:has-text("View") >> nth=0'); await p.waitForURL(/\/reports\/\d+$/); await p.waitForSelector('tbody tr'); await p.waitForSelector('a:has-text("Download PDF")');
 await p.screenshot({ path: out + '/report-view.png', fullPage: true });
 const m = await b.newPage({ viewport: { width: 390, height: 800 }, baseURL: 'http://localhost:5173' });
 await m.goto('/'); await m.fill('input[type=email]', 'ana.reyes@example.com'); await m.fill('input[type=password]', 'Reimsys#2026'); await m.click('button[type=submit]');

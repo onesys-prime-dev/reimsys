@@ -27,7 +27,7 @@ check('switched off, it is hidden from the form list but the administrator still
 check('without a sign-in the list is refused', (await fetch(B + '/charge-locations', { headers: { 'x-requested-with': 'reimsys' } })).status === 401);
 
 console.log('\nThe VAT-exempt amount counts in the total, the discount does not');
-const base = { receiptDate: DAY, payee: 'Fields Test ' + stamp, amount: 1620, birInvoice: true, invoiceUnderCompany: false, vendorAddress: 'Cebu', vendorTin: '123-456-789-00000', transactionType: 'product', vatType: 'vatable', vatableAmount: 1000, vatAmount: 120, vatExemptAmount: 500, discountAmount: 50, withheld: false, reasonForSpending: 'Supplies', classification: 'meal_personal', chargeLocationId: list[0].id };
+const base = { receiptDate: DAY, payee: 'Fields Test ' + stamp, amount: 1620, birInvoice: true, invoiceUnderCompany: false, vendorAddress: 'Cebu', vendorTin: '123-456-789-00000', transactionType: 'product', vatType: 'vatable', vatableAmount: 1000, vatAmount: 120, vatExemptAmount: 500, discountAmount: 50, withheld: false, reasonForSpending: 'Supplies', classification: 'meeting', chargeLocationId: list[0].id };
 async function upload(url, headers, make) { for (let i = 0; i < 8; i++) { const r = await fetch(url, { method: 'POST', headers, body: make() }); if (r.status !== 429) return r; await new Promise((x) => setTimeout(x, 10_000)); } } // the upload limit is 60 a minute, which the tests before this one can use up
 async function submit(extra, tag) {
   const r = (await call(U.ana, 'POST', '/receipts', { ...base, invoiceNo: tag + stamp, ...extra }));

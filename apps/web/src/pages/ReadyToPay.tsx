@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { totalOf } from '@reimsys/shared';
 import { Link } from 'react-router-dom';
 import { api, money } from '../api';
+import { ExportButton } from '../components/ExportPreview';
 import { PayDialog } from '../components/PayDialog';
 import type { PaymentQueue } from '../types';
 import { Empty, Icon } from '../ui';
@@ -10,7 +11,7 @@ import { ReceiptRow } from './Receipts';
 
 const isoDay = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 
-/** Download the payments made in a period, for the accountant's books. */
+/** The payments made in a period, for the accountant's books. A preview comes first; the download follows the confirm. */
 function ExportPayments() {
   const now = new Date();
   const [from, setFrom] = useState(isoDay(new Date(now.getFullYear(), now.getMonth(), 1)));
@@ -23,8 +24,8 @@ function ExportPayments() {
       <div className="card-b" style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
         <label className="field" style={{ margin: 0 }}><span>From</span><input type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} /></label>
         <label className="field" style={{ margin: 0 }}><span>To</span><input type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} /></label>
-        <a className={'btn' + (valid ? '' : ' disabled')} aria-disabled={!valid} href={valid ? `/api/payments/export?format=xlsx&${qs}` : undefined}><Icon name="download" size={18} />Excel</a>
-        <a className={'btn' + (valid ? '' : ' disabled')} aria-disabled={!valid} href={valid ? `/api/payments/export?format=csv&${qs}` : undefined}>CSV</a>
+        <ExportButton path="/payments/export" qs={`format=xlsx&${qs}`} label="Export payments as Excel" disabled={!valid} testId="export-payments-xlsx"><Icon name="download" size={18} />Excel</ExportButton>
+        <ExportButton path="/payments/export" qs={`format=csv&${qs}`} label="Export payments as CSV" disabled={!valid} testId="export-payments-csv">CSV</ExportButton>
       </div>
     </details>
   );
@@ -53,7 +54,7 @@ export function ReadyToPayPage() {
         {q.data && <div className="muted" style={{ textAlign: 'right' }}><b style={{ display: 'block', fontSize: '1.3rem', color: 'var(--ink)' }}>{money(q.data.totals.total)}</b>{q.data.totals.count} receipt{q.data.totals.count === 1 ? '' : 's'}</div>}
       </div>
       <ExportPayments />
-      {(q.data?.waitingForClose ?? 0) > 0 && <div className="callout" data-testid="waiting-for-close"><Icon name="info" /><div><b>{q.data!.waitingForClose} approved receipt{q.data!.waitingForClose === 1 ? ' is' : 's are'} not here yet</b><span>Their batches are still open. They appear when each Med Ref closes theirs.</span></div></div>}
+      {(q.data?.waitingForClose ?? 0) > 0 && <div className="callout" data-testid="waiting-for-close"><Icon name="info" /><div><b>{q.data!.waitingForClose} approved receipt{q.data!.waitingForClose === 1 ? ' is' : 's are'} not here yet</b><span>{q.data!.waitingForClose === 1 ? 'Its batch is still open. It appears when the Med Ref closes it.' : 'Their batches are still open. They appear when each Med Ref closes theirs.'}</span></div></div>}
       {(q.data?.batches.length ?? 0) > 0 && (
         <section className="card" style={{ marginBottom: 16 }} aria-label="Batches to pay">
           <div className="card-h"><h2>Batches</h2><small>Closed batches with approved receipts: pay all of one at once</small></div>

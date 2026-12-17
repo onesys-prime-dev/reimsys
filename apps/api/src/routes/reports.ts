@@ -34,7 +34,8 @@ reportsRouter.get('/preview', requirePerm('report.generate'), async (req, res) =
     payment: req.query.payment || undefined,
   });
   const { rows, total, totals } = await reportRows({ ...q, scope: scopeFor(req) });
-  res.json({ count: rows.length, total, paid: totals.paid, unpaid: totals.unpaid });
+  // The first few records are for the pop-up that asks to confirm before a report is made.
+  res.json({ count: rows.length, total, paid: totals.paid, unpaid: totals.unpaid, sample: rows.slice(0, 10).map((r) => ({ docNo: r.docNo, refNo: r.refNo, date: r.date, payee: r.payee, category: r.category, amount: r.amount, paid: r.paid })) });
 });
 
 reportsRouter.post('/', requirePerm('report.generate'), async (req, res) => {

@@ -221,7 +221,7 @@ A new database is built with `pnpm db:migrate` and ends up identical to the sche
 
 ## Speed
 - The server compresses text (pages, scripts, data) and keeps the fingerprinted files in `/assets` in the browser for a year, so repeat visits download almost nothing. The live-update stream (`/api/events`) is never compressed.
-- Screens people open rarely (Access, Audit, Import, Reports, Profile, the receipt form) load only when opened, so the first page is much smaller.
+- Screens people open rarely (Access, Audit, Reports, Profile, the receipt form) load only when opened, so the first page is much smaller.
 - If nginx or Caddy sits in front, it can compress instead; just keep `/api/events` unbuffered and uncompressed (see "Live updates").
 - A small VPS should have at least 1 GB of memory for the database, and sign-in is the heaviest action (the password check is deliberately slow).
 6. Back up (`node scripts/backup.mjs`), then clear the test receipts and files that built up while testing:

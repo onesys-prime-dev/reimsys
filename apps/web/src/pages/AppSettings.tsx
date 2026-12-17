@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { DEFAULT_SETTINGS, SETTINGS_SECTIONS, appSettingsSchema, type AppSettings } from '@reimsys/shared';
+import { allChoices, DEFAULT_SETTINGS, SETTINGS_SECTIONS, appSettingsSchema, classificationText, mealList, type AppSettings } from '@reimsys/shared';
 import { api, errMsg } from '../api';
 import { PaymentMethodsCard } from '../components/PaymentMethods';
 import { ChargeLocationsCard } from '../components/ChargeLocations';
@@ -70,10 +70,12 @@ export function AppSettingsTab() {
                   <div style={{ flex: '1 1 280px', minWidth: 0 }}>
                     <b>{it.label}</b>
                     {it.help && <div className="muted" style={{ fontSize: '.86rem' }}>{it.help}</div>}
-                    {!same && <small className="muted">Default: {it.kind === 'bool' ? (defaults[it.key] ? 'On' : 'Off') : it.kind === 'text' ? (defaults[it.key] ? String(defaults[it.key]) : 'empty') : `${defaults[it.key]} ${it.unit ?? ''}`}</small>}
+                    {!same && <small className="muted">Default: {it.kind === 'bool' ? (defaults[it.key] ? 'On' : 'Off') : it.kind === 'text' ? (defaults[it.key] ? String(defaults[it.key]) : 'empty') : it.kind === 'classes' ? mealList(String(defaults[it.key])).map((c) => classificationText(c)).join(', ') : `${defaults[it.key]} ${it.unit ?? ''}`}</small>}
                     {errs[it.key] && <span className="err" style={{ display: 'block' }}>{errs[it.key]}</span>}
                   </div>
-                  {it.kind === 'bool' ? (
+                  {it.kind === 'classes' ? (
+                    <ClassPicker label={it.label} value={String(draft[it.key] ?? '')} onChange={(v) => set(it.key, v)} />
+                  ) : it.kind === 'bool' ? (
                     <Switch checked={!!draft[it.key]} label={it.label} onChange={(v) => set(it.key, v)} />
                   ) : it.kind === 'text' ? (
                     <input type="text" style={{ flex: '1 1 320px', minWidth: 0 }} value={String(draft[it.key] ?? '')} aria-label={it.label} onChange={(e) => set(it.key, e.target.value)} />
@@ -113,6 +115,19 @@ export function AppSettingsTab() {
         </Modal>
       )}
     </>
+  );
+}
+
+/** Which classifications are ticked, kept as one comma-separated value in the order of the receipt form. */
+function ClassPicker({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  const ticked = mealList(value);
+  const flip = (c: string) => onChange(allChoices().map((x) => x.code).filter((x) => (x === c ? !ticked.includes(x) : ticked.includes(x))).join(','));
+  return (
+    <div className="sf-chips" role="group" aria-label={label} style={{ flex: '1 1 100%' }}>
+      {allChoices().filter((c) => c.active || ticked.includes(c.code)).map(({ code: c, label: name }) => (
+        <label key={c} className={`sf-chip ${ticked.includes(c) ? 'on' : ''}`}><input type="checkbox" checked={ticked.includes(c)} onChange={() => flip(c)} /><span>{name}</span></label>
+      ))}
+    </div>
   );
 }
 

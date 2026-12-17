@@ -5,6 +5,7 @@ import { BULK_MAX, RECEIPT_STATUSES, STATUS_LABEL, TRANSACTION_LABEL, TRANSACTIO
 import { ago, api, errMsg, fmtDate, fmtDateTime, money } from '../api';
 import { useAuth } from '../auth';
 import { DraftList, type DraftRow } from '../components/DraftList';
+import { ExportButton } from '../components/ExportPreview';
 import type { ReceiptBrief } from '../types';
 import { Empty, Icon, Modal, StatusPill, useToast } from '../ui';
 
@@ -24,7 +25,7 @@ export function ReceiptRow({ r, showEncoder, pick, hideBatch, showToPay }: { r: 
       <span className="c-cat" title={[r.transactionType ? TRANSACTION_LABEL[r.transactionType] : r.category?.name, r.invoiceNo].filter(Boolean).join(" · ")}>{r.transactionType ? TRANSACTION_LABEL[r.transactionType] : r.category?.name ?? (r.invoiceNo ? null : <span className="nodata">—</span>)}{r.invoiceNo ? `${r.transactionType || r.category ? ' · ' : ''}${r.invoiceNo}` : ''}<span className="mdate"> · {fmtDate(r.receiptDate)}</span></span>
       <span className="c-date">{fmtDate(r.receiptDate)}</span>
       <span className="c-amt">{money(showToPay ? r.toPay : r.amount)}{showToPay && r.toPay !== r.amount && <small className="muted" style={{ display: 'block', fontWeight: 400 }}>gross {money(r.amount)}</small>}</span>
-      <span className="c-st"><StatusPill status={r.status} />{r.status === 'submitted' && r.submittedAt && <span className={`age ${late(r.submittedAt) ? 'late' : ''}`} style={{ display: 'block', marginTop: 2 }}>{late(r.submittedAt) ? 'Waiting ' : ''}{ago(r.submittedAt)}</span>}{r.status === 'checked' && r.checkedAt && <span className={`age ${late(r.checkedAt) ? 'late' : ''}`} style={{ display: 'block', marginTop: 2 }}>{late(r.checkedAt) ? 'Waiting, checked ' : 'checked '}{ago(r.checkedAt)}</span>}</span>
+      <span className="c-st"><StatusPill status={r.status} />{r.status === 'submitted' && r.submittedAt && <span className={`age ${late(r.submittedAt) ? 'late' : ''}`} style={{ display: 'block', marginTop: 2 }}>{late(r.submittedAt) ? `Waiting ${ago(r.submittedAt).replace(' ago', '')}` : ago(r.submittedAt)}</span>}{r.status === 'checked' && r.checkedAt && <span className={`age ${late(r.checkedAt) ? 'late' : ''}`} style={{ display: 'block', marginTop: 2 }}>{late(r.checkedAt) ? 'Waiting, checked ' : 'checked '}{ago(r.checkedAt)}</span>}</span>
     </Link>
   );
 }
@@ -94,8 +95,7 @@ export function ReceiptsPage() {
       <div className="ph">
         <div><h1>{own ? 'My receipts' : 'Receipts'}</h1><p>{own ? 'Everything you have encoded.' : 'Open a record to review its evidence.'}</p></div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          {can('receipt.import') && <Link className="btn" to="/receipts/import"><Icon name="upload" size={18} />Import</Link>}
-          <a className="btn" href={`/api/receipts/export?format=xlsx&${exportQs}`}><Icon name="download" size={18} />Export</a>
+          <ExportButton path="/receipts/export" qs={`format=xlsx&${exportQs}`} label="Export" testId="export-receipts"><Icon name="download" size={18} />Export</ExportButton>
           {can('receipt.create') && <Link className="btn pri" to="/receipts/new"><Icon name="plus" size={18} />New receipt</Link>}
         </div>
       </div>

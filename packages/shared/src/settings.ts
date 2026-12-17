@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { isTimeOfDay, isTimeZone, parseDays } from './emailSchedule';
 import { ACCENT_KEYS } from './appearance';
+import { allChoices } from './classifications';
+import { isMealList, mealList } from './mealRule';
 
 const num = (min: number, max: number, label: string) =>
   z.coerce.number({ error: `${label} must be a number.` }).min(min, `${label} cannot be below ${min}.`).max(max, `${label} cannot be above ${max}.`);
@@ -21,6 +23,12 @@ export const appSettingsSchema = z.object({
   requireVendorTin: z.boolean(),
   askWithholding: z.boolean(),
   showDescription: z.boolean(),
+  /* the meal rule (see mealRule.ts). 0 a day turns it off. */
+  // An emptied box is not 0: it would switch the rule off without anyone meaning to.
+  mealPerDay: z.preprocess((v) => (typeof v === 'string' && !v.trim() ? Number.NaN : v), num(0, 20, 'Meal receipts per day')).transform(Math.round),
+  // Kept in the order of the form, so saving the same ticks is not recorded as a change.
+  mealClassifications: z.string().trim().refine(isMealList, 'Tick at least one classification.').transform((v) => allChoices().map((c) => c.code).filter((c) => mealList(v).includes(c)).join(',')),
+  mealLateDays: num(0, 60, 'Days after the meal').transform(Math.round),
   /* limits */
   evidenceMaxFiles: num(1, 10, 'Files per receipt').transform(Math.round),
   evidenceMaxMb: num(1, 10, 'File size').transform(Math.round),
@@ -55,18 +63,19 @@ export type AppSettings = z.infer<typeof appSettingsSchema>;
 export const DEFAULT_SETTINGS: AppSettings = {
   vatRate: 12, tolerance: 0.01, defaultWhtRate: 2, allowNoBir: true,
   requireInvoiceNo: true, requireVendorAddress: true, requireVendorTin: true, askWithholding: true, showDescription: true,
+  mealPerDay: 1, mealClassifications: 'meal_personal,representation_meal', mealLateDays: 0,
   evidenceMaxFiles: 10, evidenceMaxMb: 10, undoMinutes: 10, reminderCheckDays: 2, reminderDecideDays: 2, reminderPayDays: 3, reminderFixDays: 5, sessionIdleMinutes: 60, sessionMaxHours: 12,
   digestOn: true, digestTime: '08:00', reminderOn: true, reminderTime: '09:00', emailDays: '1,2,3,4,5,6', emailTimeZone: 'Asia/Manila', emailLateHours: 3, brandAccent: 'teal',
   retentionMonths: 0, privacyRetention: '', privacyContact: '', privacyVersion: 1,
 };
 
 /** Plain-words description of each setting, in the order they are shown. Used by the Settings screen and the audit log. */
-export const SETTINGS_SECTIONS: { title: string; help: string; items: { key: keyof AppSettings; label: string; help: string; kind: 'bool' | 'number' | 'text' | 'time' | 'days'; unit?: string; step?: number }[] }[] = [
+export const SETTINGS_SECTIONS: { title: string; help: string; items: { key: keyof AppSettings; label: string; help: string; kind: 'bool' | 'number' | 'text' | 'time' | 'days' | 'classes'; unit?: string; step?: number }[] }[] = [
   {
     title: 'Reimbursement form: checks',
     help: 'How strict the form is about the numbers.',
     items: [
-      { key: 'vatRate', label: 'VAT rate', help: 'Used to check that the VAT amount is the right share of the vatable amount.', kind: 'number', unit: '%', step: 0.5 },
+      { key: 'vatRate', label: 'VAT rate', help: 'Used to check that the VAT amount is the right share of the vatable amount. A rate that starts on a later date is set under Access → Form → Tax rules.', kind: 'number', unit: '%', step: 0.5 },
       { key: 'tolerance', label: 'Rounding tolerance', help: 'Numbers that differ by no more than this are treated as equal.', kind: 'number', unit: 'PHP', step: 0.01 },
       { key: 'defaultWhtRate', label: 'Default withholding tax rate', help: 'Used for the potential loss estimate when no rate was typed, for example when "Tax withheld?" is answered No.', kind: 'number', unit: '%', step: 0.5 },
       { key: 'allowNoBir', label: 'Accept receipts without a BIR-registered invoice', help: 'Off: the "No" answer is not offered.', kind: 'bool' },
@@ -81,6 +90,15 @@ export const SETTINGS_SECTIONS: { title: string; help: string; items: { key: key
       { key: 'requireVendorTin', label: 'Vendor TIN is required', help: '', kind: 'bool' },
       { key: 'askWithholding', label: 'Ask about tax withheld', help: 'Off: the tax withheld question and step are left out and treated as "No".', kind: 'bool' },
       { key: 'showDescription', label: 'Show the optional description box', help: '', kind: 'bool' },
+    ],
+  },
+  {
+    title: 'Meal receipts',
+    help: 'A meal receipt that breaks this rule can be sent only if an admin accepts it.',
+    items: [
+      { key: 'mealPerDay', label: 'Meal receipts allowed per day', help: 'For each Med Ref, counted by the date on the receipt. 0 turns the meal rule off.', kind: 'number', unit: 'a day', step: 1 },
+      { key: 'mealClassifications', label: 'Classifications that count as a meal', help: 'The ticked ones share the daily number.', kind: 'classes' },
+      { key: 'mealLateDays', label: 'Days after the meal it can still be sent', help: '0 = only on the day of the meal.', kind: 'number', unit: 'days', step: 1 },
     ],
   },
   {

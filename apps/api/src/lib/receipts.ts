@@ -1,9 +1,10 @@
 import type { Prisma } from '@prisma/client';
-import { amountToPay, deductionsOf, deductionsText, amountTerm, dateTerm, labelMatches, likeSafe, searchTerms, availableActions, canEditReceipt, receiptWarnings, taxImpact, incompleteReasons, parseIssues, TRANSACTION_LABEL, CLASSIFICATION_LABEL, type ReceiptStatus } from '@reimsys/shared';
+import { parseAnswers, amountToPay, deductionsOf, deductionsText, amountTerm, dateTerm, labelMatches, likeSafe, searchTerms, availableActions, canEditReceipt, receiptWarnings, taxImpact, incompleteReasons, parseIssues, parseRequestKinds, dayIn, sentDay, type MealException, TRANSACTION_LABEL, classificationLabel, type ReceiptStatus } from '@reimsys/shared';
 import { prisma } from '../db.js';
 import { forbidden, notFound } from './errors.js';
 import { getSettings } from './appSettings.js';
 import { isoDate, placeOf, waitsForClose } from './batches.js';
+import { mealCheck, mealOf } from './meals.js';
 import type { AuthContext } from '../types.js';
 
 /** Which receipts this user may see. Driven by permissions, not role names. */
@@ -35,7 +36,7 @@ export const dateOnly = (d: Date) => d.toISOString().slice(0, 10);
 /** What the receipt is, for lists, emails and reports: Product or Service, or the old category on receipts made before the form changed. */
 export const typeLabel = (r: { transactionType: string | null; classification?: string | null; category: { name: string } | null }) =>
   r.transactionType ? TRANSACTION_LABEL[r.transactionType as keyof typeof TRANSACTION_LABEL] ?? r.transactionType
-    : r.classification ? CLASSIFICATION_LABEL[r.classification as keyof typeof CLASSIFICATION_LABEL] ?? r.classification
+    : r.classification ? classificationLabel(r.classification)
     : r.category?.name ?? '';
 const dec = (v: { toString(): string } | null) => (v === null ? null : Number(v));
 
@@ -47,14 +48,16 @@ export function receiptForm(r: ReceiptRow) {
     vatType: r.vatType, vatableAmount: dec(r.vatableAmount), vatAmount: dec(r.vatAmount), vatExemptAmount: dec(r.vatExemptAmount), discountAmount: dec(r.discountAmount),
     chargeLocation: r.chargeLocation,
     withheld: r.withheld, whtRate: dec(r.whtRate), whtAmount: dec(r.whtAmount),
+    extra: parseAnswers(r.extraAnswers),
     checked: r.ckCompany === null && r.ckTin === null && r.ckAddress === null ? null : { company: r.ckCompany, tin: r.ckTin, address: r.ckAddress },
   };
 }
 
 /** What a query has to load to work out what is paid. */
-export const PAY_FIELDS = { amount: true, discountAmount: true, withheld: true, whtAmount: true } as const;
-type PayFields = { amount: { toString(): string }; discountAmount: { toString(): string } | null; withheld: boolean | null; whtAmount: { toString(): string } | null };
-const figures = (r: PayFields) => ({ amount: Number(r.amount), discountAmount: Number(r.discountAmount ?? 0), withheld: r.withheld, whtAmount: Number(r.whtAmount ?? 0) });
+// The invoice date is here too: the tax rule in force on it says what is taken off.
+export const PAY_FIELDS = { amount: true, discountAmount: true, withheld: true, whtAmount: true, receiptDate: true } as const;
+type PayFields = { amount: { toString(): string }; discountAmount: { toString(): string } | null; withheld: boolean | null; whtAmount: { toString(): string } | null; receiptDate: Date };
+const figures = (r: PayFields) => ({ amount: Number(r.amount), discountAmount: Number(r.discountAmount ?? 0), withheld: r.withheld, whtAmount: Number(r.whtAmount ?? 0), receiptDate: dateOnly(r.receiptDate) });
 /** What Accounting pays for this receipt: the gross amount less the tax withheld and the discount. */
 export const toPay = (r: PayFields) => amountToPay(figures(r));
 export const deducted = (r: PayFields) => deductionsOf(figures(r));
@@ -89,6 +92,9 @@ export function receiptBrief(r: ReceiptRow) {
     // Set when an admin accepted a receipt dated before the batch was opened: when, and the reason the Med Ref gave.
     batchLateAt: r.batchLateAt,
     batchLateNote: r.batchLateNote,
+    // Set when an admin accepted a meal receipt the meal rule would not take, with the reason the Med Ref gave.
+    mealException: r.mealException as MealException | null,
+    mealNote: r.mealNote,
     // The batch a withdrawn draft goes back to when it is sent again.
     wantBatch: r.wantBatch,
   };
@@ -123,19 +129,27 @@ export async function receiptDetail(auth: AuthContext, r: ReceiptRow) {
     ? await prisma.batchRequest.findFirst({ where: { receiptId: r.id }, include: { batch: { select: { code: true } }, requester: { select: { name: true } }, decidedBy: { select: { name: true } } }, orderBy: { id: 'desc' } })
     : null;
   const held = waitsForClose(r.batch);
+  const answering = asked?.status === 'pending' && auth.permissions.has('batch.override') && asked.requesterId !== auth.user.id;
+  // The meal rule: for the person who submits it, as of now; for the admin answering, as of the day it was asked about.
+  let meal = open && isOwner && auth.permissions.has('receipt.create') ? await mealCheck(mealOf(r)) : null;
+  if (!meal && open && answering) {
+    const m = mealOf(r);
+    meal = await mealCheck({ ...m, firstSentOn: sentDay(m.receiptDate, m.firstSentOn, dayIn(asked!.createdAt, getSettings().emailTimeZone)) });
+  }
   return {
     ...receiptBrief(r),
     place: place ? { batchId: place.batch?.id ?? null, code: place.batch?.code ?? null, openedOn: place.openedOn, blocked: place.blocked, stays: place.stays, returning: place.returning, exempt: r.dateRuleExempt } : null,
     // A cancelled request is no news to anyone.
-    lateRequest: asked && (asked.status === 'pending' || asked.status === 'rejected') ? { id: asked.id, status: asked.status as 'pending' | 'rejected', reason: asked.reason, batchCode: asked.batch.code, requester: asked.requester.name, decidedBy: asked.decidedBy?.name ?? null, decisionNote: asked.decisionNote, createdAt: asked.createdAt } : null,
-    canAnswerRequest: asked?.status === 'pending' && auth.permissions.has('batch.override') && asked.requesterId !== auth.user.id,
+    meal: meal?.applies ? meal : null,
+    lateRequest: asked && (asked.status === 'pending' || asked.status === 'rejected') ? { id: asked.id, status: asked.status as 'pending' | 'rejected', kinds: parseRequestKinds(asked.kinds), reason: asked.reason, batchCode: asked.batch.code, requester: asked.requester.name, decidedBy: asked.decidedBy?.name ?? null, decisionNote: asked.decisionNote, createdAt: asked.createdAt } : null,
+    canAnswerRequest: answering,
     // Accounting cannot pay it while its batch is open.
     waitsForClose: held,
     description: r.description,
     form: receiptForm(r),
-    warnings: receiptWarnings({ birInvoice: r.birInvoice, amount: Number(r.amount), vendorTin: r.vendorTin, vatType: r.vatType, vatableAmount: dec(r.vatableAmount), vatAmount: dec(r.vatAmount), vatExemptAmount: dec(r.vatExemptAmount), withheld: r.withheld, whtRate: dec(r.whtRate), whtAmount: dec(r.whtAmount) }, getSettings()),
-    impact: taxImpact({ birInvoice: r.birInvoice, amount: Number(r.amount), vatableAmount: dec(r.vatableAmount), vatAmount: dec(r.vatAmount), vatExemptAmount: dec(r.vatExemptAmount), withheld: r.withheld, whtRate: dec(r.whtRate), transactionType: r.transactionType }, getSettings()),
-    incompleteReasons: incompleteReasons({ birInvoice: r.birInvoice, invoiceNo: r.invoiceNo, vendorAddress: r.vendorAddress, vendorTin: r.vendorTin, vatType: r.vatType, vatableAmount: dec(r.vatableAmount), vatAmount: dec(r.vatAmount), withheld: r.withheld, transactionType: r.transactionType }, getSettings()),
+    warnings: receiptWarnings({ birInvoice: r.birInvoice, amount: Number(r.amount), vendorTin: r.vendorTin, vatType: r.vatType, vatableAmount: dec(r.vatableAmount), vatAmount: dec(r.vatAmount), vatExemptAmount: dec(r.vatExemptAmount), withheld: r.withheld, whtRate: dec(r.whtRate), whtAmount: dec(r.whtAmount), transactionType: r.transactionType, receiptDate: dateOnly(r.receiptDate) }, getSettings()),
+    impact: taxImpact({ birInvoice: r.birInvoice, amount: Number(r.amount), vatableAmount: dec(r.vatableAmount), vatAmount: dec(r.vatAmount), vatExemptAmount: dec(r.vatExemptAmount), withheld: r.withheld, whtRate: dec(r.whtRate), transactionType: r.transactionType, receiptDate: dateOnly(r.receiptDate) }, getSettings()),
+    incompleteReasons: incompleteReasons({ birInvoice: r.birInvoice, invoiceNo: r.invoiceNo, vendorAddress: r.vendorAddress, vendorTin: r.vendorTin, vatType: r.vatType, vatableAmount: dec(r.vatableAmount), vatAmount: dec(r.vatAmount), withheld: r.withheld, transactionType: r.transactionType, receiptDate: dateOnly(r.receiptDate) }, getSettings()),
     checkedBy: name(r.checkedById), checkedAt: r.checkedAt, checkNote: r.checkNote,
     decidedBy: name(r.decidedById), decidedAt: r.decidedAt, decisionNote: r.decisionNote,
     lastNote: r.lastNote,
@@ -163,7 +177,7 @@ export const assertOwner = (auth: AuthContext, r: { encoderId: number }) => {
 };
 
 /** Shared list filters used by the list, export and report endpoints. */
-export function filterWhere(q: { status?: string; q?: string; categoryId?: number; transactionType?: string; vatType?: string; encoderId?: number; batchId?: number; from?: string; to?: string }): Prisma.ReceiptWhereInput {
+export async function filterWhere(q: { status?: string; q?: string; categoryId?: number; transactionType?: string; vatType?: string; encoderId?: number; batchId?: number; from?: string; to?: string }): Promise<Prisma.ReceiptWhereInput> {
   const w: Prisma.ReceiptWhereInput = {};
   if (q.status) w.status = q.status;
   if (q.categoryId) w.categoryId = q.categoryId;
@@ -177,16 +191,27 @@ export function filterWhere(q: { status?: string; q?: string; categoryId?: numbe
     if (q.to) w.receiptDate.lte = new Date(q.to + 'T00:00:00Z');
   }
   const terms = searchTerms(q.q);
-  if (terms.length) w.AND = terms.map(termWhere);
+  if (terms.length) w.AND = await Promise.all(terms.map(termWhere));
   return w;
 }
 
+/**
+ * The receipts whose own-question answers contain the word. The answers are kept as {"q1":"text"}, so a plain text match would also find the
+ * code of the question ("q1", or "1"): the database narrows it down, and the answers themselves are read to be sure.
+ */
+async function answerIds(t: string): Promise<number[]> {
+  const rows = await prisma.receipt.findMany({ where: { extraAnswers: { contains: likeSafe(t) } }, select: { id: true, extraAnswers: true }, take: 5000 });
+  const word = t.toLowerCase();
+  return rows.filter((r) => Object.values(parseAnswers(r.extraAnswers)).some((v) => v.toLowerCase().includes(word))).map((r) => r.id);
+}
+
 /** One searched word: found anywhere on the receipt that people can read. Every word must be found (see searchTerms). */
-function termWhere(t: string): Prisma.ReceiptWhereInput {
+async function termWhere(t: string): Promise<Prisma.ReceiptWhereInput> {
   const c = { contains: likeSafe(t) };
+  const answered = await answerIds(t);
   const or: Prisma.ReceiptWhereInput[] = [
     { payee: c }, { refNo: c }, { description: c }, { invoiceNo: c }, { vendorTin: c }, { vendorAddress: c }, { reasonForSpending: c }, { classificationOther: c },
-    { checkNote: c }, { decisionNote: c }, { lastNote: c }, { paidShortReason: c }, { batchLateNote: c },
+    { checkNote: c }, { decisionNote: c }, { lastNote: c }, { paidShortReason: c }, { batchLateNote: c }, { mealNote: c }, { id: { in: answered } },
     { encoder: { name: c } }, { chargeLocation: { name: c } }, { category: { name: c } },
     { batch: { OR: [{ code: c }, { name: c }] } }, { document: { docNo: c } }, { payment: { paymentNo: c } }, { comments: { some: { body: c } } },
   ];

@@ -28,7 +28,7 @@ const BLURB: Record<string, string> = {
   check: 'Verify receipts and evidence, oldest first.',
   decide: 'Only checked records reach you.',
   pay: 'Record payments for approved reimbursements.',
-  admin: 'A read-only view of the whole system.',
+  admin: 'An overview of the whole system.',
 };
 
 /** Batches with receipts waiting for this person (to pay: closed ones). Shown only when there are some. */
@@ -45,14 +45,14 @@ function BatchesWaiting() {
   );
 }
 
-/** For admins: older receipts Med Refs are asking to have accepted. */
+/** For admins: receipts Med Refs are asking to have accepted. */
 function RequestsWaiting() {
   const q = useQuery({ queryKey: ['batch-requests'], queryFn: () => api<{ requests: BatchRequestItem[] }>('/batches/requests') });
   const n = q.data?.requests.filter((r) => !r.own).length ?? 0;
   if (!n) return null;
   return (
     <div className="callout warn" data-testid="requests-callout"><Icon name="info" /><div>
-      <b>{n === 1 ? 'An older receipt is waiting for your answer' : `${n} older receipts are waiting for your answer`}</b>
+      <b>{n === 1 ? 'A request to accept a receipt is waiting for your answer' : `${n} requests to accept receipts are waiting for your answer`}</b>
       <span><Link to="/batches" style={{ color: 'var(--accent)' }}>See them</Link></span>
     </div></div>
   );
@@ -94,7 +94,7 @@ export function DashboardPage() {
       { label: 'Waiting for review', value: n('submitted', 'checked'), to: '/receipts', alert: true },
       { label: 'All receipts', value: Object.values(c).reduce((a, b) => a + b, 0), to: '/receipts' },
       { label: 'Active users', value: users.data ? users.data.users.filter((u) => u.isActive).length : '–', to: '/access' },
-      { label: 'Approved total (incl. paid)', value: money((d.data?.sums.approved ?? 0) + (d.data?.sums.paid ?? 0)), to: '/receipts' },
+      { label: 'Approved total (incl. paid)', value: money((d.data?.approvedDue ?? 0) + (d.data?.sums.paid ?? 0)), to: '/receipts' },
     ];
 
   return (

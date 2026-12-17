@@ -71,6 +71,32 @@ export function ago(iso: string | null) {
   return `${d} day${d === 1 ? '' : 's'} ago`;
 }
 
+/**
+ * Fetches a file the server makes and hands it to the browser as a download. The page stays where it is, and a refusal
+ * ("not allowed", "not found") is thrown as an error to show, instead of the browser showing the raw reply as a page.
+ */
+export async function downloadFile(url: string): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch(url, { credentials: 'same-origin', headers: { 'x-requested-with': 'reimsys' } });
+  } catch {
+    throw new ApiError(0, 'NETWORK', 'Cannot reach the server. Check your connection and try again.');
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    throw new ApiError(res.status, data?.error?.code ?? 'ERROR', data?.error?.message ?? fallbackMessage(res.status));
+  }
+  const blob = await res.blob();
+  const named = /filename="?([^";]+)"?/i.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? 'download';
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = named.replace(/[\\/:*?"<>|]/g, '_');
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30_000);
+}
+
 /** Loads a file in a hidden frame and opens the browser print dialog. Same-origin only. */
 export function printUrl(url: string) {
   const f = document.createElement('iframe');

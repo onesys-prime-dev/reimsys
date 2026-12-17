@@ -1,4 +1,4 @@
-import type { BatchStep, ReceiptAction, ReceiptStatus, ReturnIssueCode, TaxImpact } from '@reimsys/shared';
+import type { BatchStep, MealException, MealProblem, ReceiptAction, ReceiptStatus, RequestKind, ReturnIssueCode, TaxImpact } from '@reimsys/shared';
 
 export interface ReceiptBrief {
   id: number;
@@ -26,6 +26,9 @@ export interface ReceiptBrief {
   /** Set when an admin accepted a receipt dated before the batch was opened, with the reason the Med Ref gave. */
   batchLateAt: string | null;
   batchLateNote: string | null;
+  /** Set when an admin accepted a meal receipt the meal rule would not take, with the reason the Med Ref gave. */
+  mealException: MealException | null;
+  mealNote: string | null;
   /** The batch a withdrawn draft goes back to when it is sent again. */
   wantBatch: { id: number; code: string; name: string | null; closedAt: string | null } | null;
 }
@@ -38,6 +41,8 @@ export interface ReceiptForm {
   vatType: string | null; vatableAmount: number | null; vatAmount: number | null; vatExemptAmount: number | null; discountAmount: number | null;
   chargeLocation: { id: number; name: string } | null;
   withheld: boolean | null; whtRate: number | null; whtAmount: number | null;
+  /** The answers to the questions an administrator added, by question. */
+  extra: Record<string, string>;
   /** What the Checker confirmed can be seen on the invoice. Null until a check was made. */
   checked: { company: boolean | null; tin: boolean | null; address: boolean | null } | null;
 }
@@ -65,8 +70,10 @@ export interface ReceiptDetail extends ReceiptBrief {
   payment: PaymentInfo | null;
   /** Where it would go if submitted now; only for the person who submits it, while it is a draft or returned. */
   place: { batchId: number | null; code: string | null; openedOn: string | null; blocked: boolean; stays: boolean; returning: boolean; exempt: boolean } | null;
-  /** A request to accept an older receipt, still waiting or answered with no. */
-  lateRequest: { id: number; status: 'pending' | 'rejected'; reason: string; batchCode: string; requester: string; decidedBy: string | null; decisionNote: string | null; createdAt: string } | null;
+  /** The meal rule on this receipt: only for a meal, for the person who submits it or the admin answering a request. */
+  meal: MealState | null;
+  /** A request to accept it (older than the batch, or against the meal rule), still waiting or answered with no. */
+  lateRequest: { id: number; status: 'pending' | 'rejected'; kinds: RequestKind[]; reason: string; batchCode: string; requester: string; decidedBy: string | null; decisionNote: string | null; createdAt: string } | null;
   canAnswerRequest: boolean;
   /** Approved or not, Accounting cannot pay it while its batch is open. */
   waitsForClose: boolean;
@@ -76,8 +83,10 @@ export interface MyBatch {
   today: string;
   open: { id: number; code: string; openedOn: string | null; count: number; total: number; draftsWaiting: number; requestsWaiting: number } | null;
 }
+export interface MealState { applies: boolean; blocked: boolean; problems: MealProblem[]; message: string | null; rule: string }
+
 export interface BatchRequestItem {
-  id: number; reason: string; createdAt: string; requester: { id: number; name: string }; own: boolean;
+  id: number; kinds: RequestKind[]; reason: string; createdAt: string; requester: { id: number; name: string }; own: boolean;
   batch: { id: number; code: string; openedOn: string | null };
   receipt: ReceiptBrief;
 }

@@ -260,6 +260,17 @@ model Receipt {
   dateRuleExempt      Boolean                @default(false)
   lateRequests        BatchRequest[]
   batchLateNote       String?                @db.VarChar(300)
+  /// The meal rule (packages/shared/src/mealRule.ts). The day it was first sent: fixing it later does not make it late.
+  firstSentOn         DateTime?              @db.Date
+  /// The date it was sent for as it now is, so a returned meal keeps its place for that day.
+  mealSlotDate        DateTime?              @db.Date
+  /// Set when an admin accepted it against the meal rule: "extra" or "late", with the Med Ref's reason.
+  mealException       String?                @db.VarChar(10)
+  mealNote            String?                @db.VarChar(300)
+  /// Answers to the questions added under Access → Form, by question: {"q1":"ABC 123"}.
+  extraAnswers        String?                @db.LongText
+  /// Saved before the meal rule existed, or imported by an admin: it does not apply while the date and meal classification stay.
+  mealExempt          Boolean                @default(false)
   paymentId           Int?
   payment             Payment?               @relation(fields: [paymentId], references: [id])
   paidAmount          Decimal?               @db.Decimal(12, 2)
@@ -354,7 +365,7 @@ model Batch {
   @@map("batch")
 }
 
-/// A Med Ref asking an admin to accept a receipt dated before their batch was opened.
+/// A Med Ref asking an admin to accept a receipt: dated before their batch was opened, or against the meal rule.
 model BatchRequest {
   id               Int       @id @default(autoincrement())
   receiptId        Int
@@ -364,6 +375,8 @@ model BatchRequest {
   requesterId      Int
   requester        User      @relation("BatchRequester", fields: [requesterId], references: [id])
   reason           String    @db.VarChar(300)
+  /// What it needs accepting for: date, meal_late, meal_second (comma separated).
+  kinds            String    @default("date") @db.VarChar(40)
   /// What was asked about: a different date or amount needs a new request.
   receiptDate      DateTime  @db.Date
   amount           Decimal   @db.Decimal(12, 2)
@@ -493,21 +506,6 @@ model LiquidationReport {
 
   @@index([requestedById])
   @@map("liquidationreport")
-}
-
-model ImportJob {
-  id          Int       @id @default(autoincrement())
-  userId      Int
-  fileName    String    @db.VarChar(200)
-  status      String    @default("previewed") @db.VarChar(12)
-  rows        String    @db.LongText
-  errors      String    @db.LongText
-  totalRows   Int
-  validRows   Int
-  createdAt   DateTime  @default(now())
-  confirmedAt DateTime?
-
-  @@map("importjob")
 }
 
 model Sequence {

@@ -129,9 +129,8 @@ await ana.page.keyboard.press('Escape');
 await ana.page.goto('/reports');
 await ana.page.waitForSelector('text=approved record');
 await ana.page.click('button:has-text("Generate PDF")');
-// A new report opens by itself. Back on the list, it can be downloaded.
-await ana.page.waitForURL(/\/reports\/\d+/, { timeout: 20000 });
-await ana.page.goto('/reports');
+const [reportFile] = await Promise.all([ana.page.waitForEvent('download', { timeout: 30000 }), ana.page.click('[data-testid=report-confirm]')]);
+ok('Confirm downloads the report by itself', /^liquidation-.*\.pdf$/.test(reportFile.suggestedFilename()), reportFile.suggestedFilename());
 await ana.page.waitForSelector('.rep-row a[aria-label^="Download report"]', { timeout: 20000 });
 ok('report generated and downloadable', true);
 await shot(ana.page, '8-reports');

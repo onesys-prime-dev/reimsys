@@ -6,7 +6,7 @@ await p.goto('/'); await p.fill('input[type=email]', 'paolo.v@example.com'); awa
 await p.waitForSelector('.shell'); await p.goto('/reports'); await p.waitForSelector('select >> nth=0');
 await p.selectOption('select:has(option:text("Everyone"))', { label: 'Mark Dela Cruz' }); await p.waitForTimeout(900);
 await p.screenshot({ path: out + '/reports-person.png' });
-await p.click('button:has-text("Generate PDF")'); await p.waitForURL(/\/reports\/\d+$/); await p.waitForSelector('tbody tr');
+await p.click('button:has-text("Generate PDF")'); await Promise.all([p.waitForEvent('download', { timeout: 30000 }), p.click('[data-testid=report-confirm]')]); await p.waitForSelector('.rep-row a:has-text("View")'); await p.click('.rep-row a:has-text("View") >> nth=0'); await p.waitForURL(/\/reports\/\d+$/); await p.waitForSelector('tbody tr');
 await p.screenshot({ path: out + '/report-person-view.png', fullPage: true });
 await p.goto('/reports'); await p.waitForSelector('.rep-row'); await p.screenshot({ path: out + '/reports-list.png' });
 await b.close();

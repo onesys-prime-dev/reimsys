@@ -1,5 +1,7 @@
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { canViewBatches } from '@reimsys/shared';
+import { useQuery } from '@tanstack/react-query';
+import { canViewBatches, setFormConfig, type FormNow } from '@reimsys/shared';
+import { api } from './api';
 import { useAuth } from './auth';
 import { NotificationBell } from './components/Notifications';
 import { LiveLight, useLive } from './live';
@@ -18,7 +20,6 @@ import { ReceiptsPage } from './pages/Receipts';
 // Screens most people open rarely load on demand, so the first page is much smaller.
 const AccessPage = lazy(() => import('./pages/Access').then((m) => ({ default: m.AccessPage })));
 const AuditPage = lazy(() => import('./pages/Audit').then((m) => ({ default: m.AuditPage })));
-const ImportPage = lazy(() => import('./pages/Import').then((m) => ({ default: m.ImportPage })));
 const ProfilePage = lazy(() => import('./pages/Profile').then((m) => ({ default: m.ProfilePage })));
 const ReceiptFormPage = lazy(() => import('./pages/ReceiptForm').then((m) => ({ default: m.ReceiptFormPage })));
 const ReportsPage = lazy(() => import('./pages/Reports').then((m) => ({ default: m.ReportsPage })));
@@ -35,7 +36,6 @@ function titleFor(path: string, ownBatchOnly: boolean) {
   if (path === '/batches' && ownBatchOnly) return 'My batch';
   if (path === '/') return 'Dashboard';
   if (path === '/receipts/new') return 'New receipt';
-  if (path === '/receipts/import') return 'Import receipts';
   if (path.startsWith('/reports/')) return 'Report';
   if (path.startsWith('/batches/')) return 'Batch';
   if (path.startsWith('/receipts/')) return path.endsWith('/edit') ? 'Edit receipt' : 'Receipt';
@@ -47,6 +47,9 @@ function Shell() {
   const nav = useNavigate();
   const loc = useLocation();
   const live = useLive(!!me && !me.mustChangePassword && !me.privacyRequired);
+  // What an administrator changed about the form (choices, wording, questions, tax rules). Every screen reads it, so it is in place before any screen is drawn.
+  const form = useQuery({ queryKey: ['form'], queryFn: () => api<FormNow>('/form') });
+  if (form.data) setFormConfig(form.data, form.data.version);
   if (!me) return null;
   const own = can('receipt.create') && !can('receipt.view_all');
   const items = [
@@ -89,13 +92,14 @@ function Shell() {
         </header>
         <SessionGuard />
         <main className={`page ${['/receipts', '/pay', '/audit', '/access'].includes(loc.pathname) || loc.pathname.startsWith('/reports/') ? 'fit' : ''} ${loc.pathname === '/' ? 'dash' : ''} ${loc.pathname === '/reports' ? 'rfit' : ''} ${isForm(loc.pathname) ? 'narrow' : ''} ${loc.pathname === '/tax-impact' ? 'wide' : ''}`}>
-          <Suspense fallback={<div className="empty">Loading…</div>}>
+          {form.isPending ? <div className="empty">Loading…</div> : <Suspense fallback={<div className="empty">Loading…</div>}>
           <Routes>
             <Route path="/" element={<DashboardPage />} />
             <Route path="/tax-impact" element={<TaxImpactPage />} />
             <Route path="/receipts" element={<ReceiptsPage />} />
             <Route path="/receipts/new" element={can('receipt.create') ? <ReceiptFormPage /> : <Navigate to="/receipts" replace />} />
-            <Route path="/receipts/import" element={can('receipt.import') ? <ImportPage /> : <Navigate to="/receipts" replace />} />
+            {/* The import page is gone; an old bookmark goes to the list instead of a receipt called "import". */}
+            <Route path="/receipts/import" element={<Navigate to="/receipts" replace />} />
             <Route path="/receipts/:id" element={<ReceiptDetailPage />} />
             <Route path="/receipts/:id/edit" element={<ReceiptFormPage />} />
             <Route path="/pay" element={can('payment.mark') ? <ReadyToPayPage /> : <Navigate to="/" replace />} />
@@ -110,7 +114,7 @@ function Shell() {
             <Route path="/audit" element={can('audit.view') ? <AuditPage /> : <Navigate to="/" replace />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
-          </Suspense>
+          </Suspense>}
         </main>
       </div>
       <nav className="bnav" aria-label="Main">{items.map(link)}</nav>

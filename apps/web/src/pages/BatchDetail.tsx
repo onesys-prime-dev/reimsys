@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { BATCH_STEP_LABEL, RECEIPT_STATUSES, STATUS_LABEL, batchLabel, canViewBatches } from '@reimsys/shared';
+import { BATCH_STEP_LABEL, MEAL_EXCEPTION_LABEL, RECEIPT_STATUSES, STATUS_LABEL, batchLabel, canViewBatches } from '@reimsys/shared';
 import { api, errMsg, fmtDateTime, money } from '../api';
 import { useAuth } from '../auth';
 import { CloseBatchDialog, refreshBatches } from '../components/MyBatch';
+import { ExportButton } from '../components/ExportPreview';
 import { PayDialog } from '../components/PayDialog';
 import type { BatchDetail, BatchStep } from '../types';
 import { Empty, Icon, Modal, useToast } from '../ui';
@@ -84,13 +85,13 @@ export function BatchDetailPage() {
           {b.steps.includes('pay') && b.payable.length > 0 && <button className="btn ok" onClick={() => setPaying(true)}><Icon name="wallet" size={18} />Pay {b.payable.length}</button>}
           {b.canClose && <button className="btn" onClick={() => setClosing(true)} data-testid="close-batch"><Icon name="check" size={18} />Close batch</button>}
           {b.canReopen && <button className="btn" onClick={() => setConfirmReopen(true)} data-testid="reopen-batch"><Icon name="undo" size={18} />Reopen</button>}
-          <a className="btn compact" href={`/api/receipts/export?format=xlsx&batchId=${b.id}`} aria-label="Export" title="Export"><Icon name="download" size={18} /><span>Export</span></a>
+          <ExportButton className="btn compact" path="/receipts/export" qs={`format=xlsx&batchId=${b.id}`} label="Export" testId="export-batch"><Icon name="download" size={18} /><span>Export</span></ExportButton>
         </div>
       </div>
 
       {heldBack && <div className="callout warn" data-testid="pay-after-close"><Icon name="wallet" /><div><b>Paid after it is closed</b><span>{mine ? 'Accounting can reimburse you once you close this batch.' : `Accounting can pay it once ${b.owner!.name} closes the batch.`}</span></div></div>}
       {mine && b.draftsWaiting > 0 && <div className="callout" data-testid="waiting-drafts"><Icon name="info" /><div><b>{b.draftsWaiting} draft{b.draftsWaiting === 1 ? ' is' : 's are'} not submitted yet</b><span>Submit or delete {b.draftsWaiting === 1 ? 'it' : 'them'} before closing. <Link to="/receipts?status=draft" style={{ color: 'var(--accent)' }}>See your drafts</Link></span></div></div>}
-      {!b.closed && b.requestsWaiting > 0 && <div className="callout" data-testid="requests-waiting"><Icon name="info" /><div><b>{b.requestsWaiting} older receipt{b.requestsWaiting === 1 ? ' is' : 's are'} waiting for an admin</b>{!mine && can('batch.override') && <span><Link to="/batches" style={{ color: 'var(--accent)' }}>See the requests</Link></span>}</div></div>}
+      {!b.closed && b.requestsWaiting > 0 && <div className="callout" data-testid="requests-waiting"><Icon name="info" /><div><b>{b.requestsWaiting} receipt{b.requestsWaiting === 1 ? ' is' : 's are'} waiting for an admin</b>{!mine && can('batch.override') && <span><Link to="/batches" style={{ color: 'var(--accent)' }}>See the requests</Link></span>}</div></div>}
       {b.hidden > 0 && <div className="callout ok"><Icon name="info" /><div><b>{b.hidden} more receipt{b.hidden === 1 ? ' is' : 's are'} in this batch</b><span>at a step you do not see. They appear here when they reach you.</span></div></div>}
       {b.steps.length > 0 && !b.steps.some((s) => (b.ready[s] ?? 0) > 0) && b.count > 0 && <div className="callout ok"><Icon name="check" /><div><b>Nothing in this batch is waiting for you</b></div></div>}
 
@@ -112,6 +113,7 @@ export function BatchDetailPage() {
                     <div className="bat-main"><ReceiptRow r={r} showEncoder={false} hideBatch /></div>
                     <div className="bat-tags">
                       {r.batchLateAt && <button type="button" className="pill late" title={`Accepted late, ${fmtDateTime(r.batchLateAt)}: ${r.batchLateNote ?? ''}`} aria-label={`${r.refNo} was accepted late: ${r.batchLateNote ?? ''}`} onClick={() => toast(`Accepted late, ${fmtDateTime(r.batchLateAt)}: ${r.batchLateNote ?? ''}`)}>Late</button>}
+                      {r.mealException && <button type="button" className="pill late" title={`${MEAL_EXCEPTION_LABEL[r.mealException]}: ${r.mealNote ?? ''}`} aria-label={`${r.refNo}, ${MEAL_EXCEPTION_LABEL[r.mealException].toLowerCase()}: ${r.mealNote ?? ''}`} onClick={() => toast(`${MEAL_EXCEPTION_LABEL[r.mealException!]}: ${r.mealNote ?? ''}`)}>{MEAL_EXCEPTION_LABEL[r.mealException]}</button>}
                       {r.readyFor && <span className="pill s-chk" title="Waiting for you">{BATCH_STEP_LABEL[r.readyFor]}</span>}
                     </div>
                   </div>

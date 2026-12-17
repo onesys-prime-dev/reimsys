@@ -15,7 +15,7 @@ const confirmIdx = process.argv.indexOf('--confirm');
 const typed = confirmIdx > 0 ? process.argv[confirmIdx + 1] : undefined;
 const dbName = new URL(process.env.DATABASE_URL ?? '').pathname.slice(1);
 // Tables holding receipts and what hangs off them (batches too: the counters are reset, so old codes must go). User-facing setup tables are not in this list.
-const TABLES = ['formdraft', 'comment', 'notification', 'emaillog', 'job', 'importjob', 'liquidationreport', 'payment', 'reimbursementdocument', 'receiptevidence', 'batchrequest', 'receipt', 'batch', 'auditlog', 'session', 'passwordtoken', 'sequence'];
+const TABLES = ['formdraft', 'comment', 'notification', 'emaillog', 'job', 'liquidationreport', 'payment', 'reimbursementdocument', 'receiptevidence', 'batchrequest', 'receipt', 'batch', 'auditlog', 'session', 'passwordtoken', 'sequence'];
 const FOLDERS = ['evidence', 'documents', 'proofs', 'reports'];
 
 async function main() {

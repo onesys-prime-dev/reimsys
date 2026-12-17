@@ -23,7 +23,6 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON reimsys.notification          TO 'reimsy
 GRANT SELECT, INSERT, UPDATE, DELETE ON reimsys.emaillog              TO 'reimsys_app'@'localhost';
 GRANT SELECT, INSERT, UPDATE, DELETE ON reimsys.job                   TO 'reimsys_app'@'localhost';
 GRANT SELECT, INSERT, UPDATE, DELETE ON reimsys.liquidationreport     TO 'reimsys_app'@'localhost';
-GRANT SELECT, INSERT, UPDATE, DELETE ON reimsys.importjob             TO 'reimsys_app'@'localhost';
 GRANT SELECT, INSERT, UPDATE, DELETE ON reimsys.comment               TO 'reimsys_app'@'localhost';
 GRANT SELECT, INSERT, UPDATE, DELETE ON reimsys.passwordtoken          TO 'reimsys_app'@'localhost';
 GRANT SELECT, INSERT, UPDATE, DELETE ON reimsys.setting               TO 'reimsys_app'@'localhost';

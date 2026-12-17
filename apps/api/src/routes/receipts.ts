@@ -1,21 +1,26 @@
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import multer from 'multer';
 import rateLimit from 'express-rate-limit';
 import ExcelJS from 'exceljs';
 import type { Prisma } from '@prisma/client';
 import {
-  cut, EVIDENCE_MAX_BYTES, EVIDENCE_MAX_FILES, TRANSITIONS, actionBodySchema, listQuerySchema, makeReceiptSchema, vatChecks, isCompleteTin,
+  cut, EVIDENCE_MAX_BYTES, EVIDENCE_MAX_FILES, TRANSITIONS, actionBodySchema, listQuerySchema, makeReceiptSchema, vatChecks, isCompleteTin, withholdingMismatch,
+  formConfig, isHidden, mergeAnswers, parseAnswers, answerText, unanswered,
   type ReceiptAction, type ReceiptStatus, canEditReceipt, transitionFor, bulkSchema, commentSchema,
   cleanFormData, VAT_LABEL, classificationText, issuesText, issuesFor, joinIssues, fixStepFor, RETURN_ISSUE_CODES, type ReturnIssueCode,
-  BATCH_MAX, lateAnswerSchema, lateRejectSchema, lateRequestSchema,
+  BATCH_MAX, dayIn, lateAnswerSchema, lateRejectSchema, lateRequestSchema,
   NOTHING_LEFT,
+  findChoice, MEAL_EXCEPTION_LABEL, REQUEST_KIND_LABEL, inMealList, parseRequestKinds, sentDay, type MealException, type RequestKind,
 } from '@reimsys/shared';
+import { z } from 'zod';
 import { fmtDay, isAlreadyOpen, isoDate, joinOnSubmit, placeOf, waitsForClose } from '../lib/batches.js';
+import { holdMeals, mealAfterEdit, mealCheck, mealOf, mealOnSubmit, sentMarks } from '../lib/meals.js';
 import { createOnce, requestKeySchema } from '../lib/createOnce.js';
 import { prisma, type Tx } from '../db.js';
 import { config } from '../config.js';
 import { audit } from '../lib/audit.js';
 import { HttpError, badRequest, conflict, forbidden, notFound } from '../lib/errors.js';
+import { assertClassification } from '../lib/formConfig.js';
 import { enqueue } from '../lib/jobs.js';
 import { getSettings } from '../lib/appSettings.js';
 import { receiptData } from '../lib/emailTemplates.js';
@@ -24,6 +29,7 @@ import { assertOwner, typeLabel, dateOnly, dueText, filterWhere, loadVisible, re
 import { nextDocNo, nextReceiptRef } from '../lib/sequence.js';
 import { copyFile, readFile, removeFile, saveFile, sha256Of, sniff } from '../lib/storage.js';
 import { toCsv } from '../lib/reports.js';
+import { sheetPreview } from '../lib/exportPreview.js';
 import { requireAuth, requirePerm } from '../middleware/auth.js';
 
 export const receiptsRouter = Router();
@@ -72,7 +78,7 @@ const SORTS: Record<string, Prisma.ReceiptOrderByWithRelationInput[]> = {
 receiptsRouter.get('/', async (req, res) => {
   const q = listQuerySchema.parse(req.query);
   const scope = visibleWhere(req.auth!);
-  const base = filterWhere({ ...q, status: undefined });
+  const base = await filterWhere({ ...q, status: undefined });
   const where: Prisma.ReceiptWhereInput = { AND: [scope, base, q.status ? { status: q.status } : {}] };
   const [total, sum, rows, grouped] = await Promise.all([
     prisma.receipt.count({ where }),
@@ -92,14 +98,40 @@ receiptsRouter.get('/encoders', async (req, res) => {
   res.json({ people: rows.map((r) => r.encoder).sort((a, b) => a.name.localeCompare(b.name)) });
 });
 
-receiptsRouter.get('/export', async (req, res) => {
-  const format = req.query.format === 'xlsx' ? 'xlsx' : 'csv';
+const EXPORT_CAP = 20000;
+const receiptFormat = (req: Request) => (req.query.format === 'xlsx' ? 'xlsx' : 'csv');
+const receiptFile = (format: string) => `receipts-${new Date().toISOString().slice(0, 10)}.${format}`;
+
+/** The rows of the receipt export. The preview and the file are both made from this, so they cannot differ. */
+async function receiptSheet(req: Request) {
   const q = listQuerySchema.parse({ ...req.query, page: 1, pageSize: 100 });
-  const where: Prisma.ReceiptWhereInput = { AND: [visibleWhere(req.auth!), filterWhere(q)] };
-  const rows = await prisma.receipt.findMany({ where, include: receiptInclude, orderBy: { id: 'asc' }, take: 20000 });
-  const head = ['Reference', 'Status', 'Invoice date', 'Invoice no.', 'Vendor', 'Vendor TIN', 'Vendor address', 'Type', 'BIR invoice', 'Gross amount (PHP)', 'VAT type', 'Vatable amount', 'VAT amount', 'Tax withheld', 'Withholding rate %', 'Withholding amount', 'Classification', 'Reason for spending', 'Description', 'Encoded by', 'Document no.', 'Payment no.', 'Paid on', 'Amount paid (PHP)', 'VAT-exempt amount', 'Discount', 'Where to charge', 'Batch', 'Added late', 'Net amount (PHP)'];
-  const data = rows.map((r) => [r.refNo, r.status, dateOnly(r.receiptDate), r.invoiceNo ?? '', r.payee, r.vendorTin ?? '', r.vendorAddress ?? '', typeLabel(r), yn(r.birInvoice), Number(r.amount), r.vatType ? VAT_LABEL[r.vatType as keyof typeof VAT_LABEL] ?? r.vatType : '', num(r.vatableAmount), num(r.vatAmount), yn(r.withheld), num(r.whtRate), num(r.whtAmount), classificationText(r.classification, r.classificationOther), r.reasonForSpending ?? '', r.description ?? '', r.encoder.name, r.document?.docNo ?? '', r.payment?.paymentNo ?? '', r.payment ? dateOnly(r.payment.paidOn) : '', num(r.paidAmount), num(r.vatExemptAmount), num(r.discountAmount), r.chargeLocation?.name ?? '', r.batch?.code ?? '', r.batchLateNote ? `Yes: ${r.batchLateNote}` : '', toPay(r)]);
-  await audit(req, { action: 'receipt.exported', entityType: 'export', summary: `exported ${rows.length} receipt${rows.length === 1 ? '' : 's'} as ${format.toUpperCase()}` });
+  const where: Prisma.ReceiptWhereInput = { AND: [visibleWhere(req.auth!), await filterWhere(q)] };
+  const [found, rows] = await Promise.all([
+    prisma.receipt.count({ where }),
+    prisma.receipt.findMany({ where, include: receiptInclude, orderBy: { id: 'asc' }, take: EXPORT_CAP }),
+  ]);
+  // The questions an administrator added, one column each (a retired one only if a receipt here has an answer to it).
+  const extraQs = formConfig().questions.filter((q) => q.active || rows.some((r) => parseAnswers(r.extraAnswers)[q.id]));
+  const head = ['Reference', 'Status', 'Invoice date', 'Invoice no.', 'Vendor', 'Vendor TIN', 'Vendor address', 'Type', 'BIR invoice', 'Gross amount (PHP)', 'VAT type', 'Vatable amount', 'VAT amount', 'Tax withheld', 'Withholding rate %', 'Withholding amount', 'Classification', 'Reason for spending', 'Description', 'Encoded by', 'Document no.', 'Payment no.', 'Paid on', 'Amount paid (PHP)', 'VAT-exempt amount', 'Discount', 'Where to charge', 'Batch', 'Added late', 'Net amount (PHP)', 'Meal accepted', ...extraQs.map((q) => q.label)];
+  const data = rows.map((r) => [r.refNo, r.status, dateOnly(r.receiptDate), r.invoiceNo ?? '', r.payee, r.vendorTin ?? '', r.vendorAddress ?? '', typeLabel(r), yn(r.birInvoice), Number(r.amount), r.vatType ? VAT_LABEL[r.vatType as keyof typeof VAT_LABEL] ?? r.vatType : '', num(r.vatableAmount), num(r.vatAmount), yn(r.withheld), num(r.whtRate), num(r.whtAmount), classificationText(r.classification, r.classificationOther), r.reasonForSpending ?? '', r.description ?? '', r.encoder.name, r.document?.docNo ?? '', r.payment?.paymentNo ?? '', r.payment ? dateOnly(r.payment.paidOn) : '', num(r.paidAmount), num(r.vatExemptAmount), num(r.discountAmount), r.chargeLocation?.name ?? '', r.batch?.code ?? '', r.batchLateNote ? `Yes: ${r.batchLateNote}` : '', toPay(r), r.mealException ? `${MEAL_EXCEPTION_LABEL[r.mealException as MealException]}: ${r.mealNote ?? ''}` : '', ...extraQs.map((q) => { const v = parseAnswers(r.extraAnswers)[q.id]; return v ? answerText(q, v) : ''; })]);
+  return { head, data, found };
+}
+
+/** What the screen shows before the file is downloaded. Nothing is logged: only the download is. */
+receiptsRouter.get('/export/preview', async (req, res) => {
+  const format = receiptFormat(req);
+  const { head, data, found } = await receiptSheet(req);
+  res.json(sheetPreview({
+    format, filename: receiptFile(format), head, data, found, cap: EXPORT_CAP,
+    show: ['Reference', 'Status', 'Invoice date', 'Vendor', 'Gross amount (PHP)', 'Net amount (PHP)', 'Batch'],
+    total: { column: 'Gross amount (PHP)', label: 'Gross total' },
+  }));
+});
+
+receiptsRouter.get('/export', async (req, res) => {
+  const format = receiptFormat(req);
+  const { head, data } = await receiptSheet(req);
+  await audit(req, { action: 'receipt.exported', entityType: 'export', summary: `exported ${data.length} receipt${data.length === 1 ? '' : 's'} as ${format.toUpperCase()}` });
   const stamp = new Date().toISOString().slice(0, 10);
   if (format === 'csv') {
     res.type('text/csv').attachment(`receipts-${stamp}.csv`).send(toCsv([head, ...data]));
@@ -109,8 +141,9 @@ receiptsRouter.get('/export', async (req, res) => {
   const ws = wb.addWorksheet('Receipts');
   ws.addRow(head).font = { bold: true };
   data.forEach((d) => ws.addRow(d));
-  for (const c of [10, 12, 13, 15, 16, 24, head.length]) ws.getColumn(c).numFmt = '#,##0.00';
-  ws.getColumn(head.length).width = 18;
+  const netCol = head.indexOf('Net amount (PHP)') + 1;
+  for (const c of [10, 12, 13, 15, 16, 24, netCol]) ws.getColumn(c).numFmt = '#,##0.00';
+  ws.getColumn(netCol).width = 18;
   [16, 12, 13, 16, 28, 18, 30, 10, 11, 16, 12, 14, 12, 10, 12, 14, 22, 30, 30, 20, 16, 18, 12, 16].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
   ws.views = [{ state: 'frozen', ySplit: 1 }];
   res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').attachment(`receipts-${stamp}.xlsx`).send(Buffer.from(await wb.xlsx.writeBuffer()));
@@ -120,12 +153,31 @@ receiptsRouter.post('/', requirePerm('receipt.create'), async (req, res) => {
   const data = makeReceiptSchema(getSettings(), false).parse(req.body);
   const { requestKey } = requestKeySchema.parse(req.body);
   await assertChargeLocation(data.chargeLocationId);
+  assertClassification(data.classification);
   const { receipt: r, again } = await createOnce(req.auth!.user.id, requestKey, async (tx) =>
     tx.receipt.create({ data: { refNo: await nextReceiptRef(tx), encoderId: req.auth!.user.id, ...formColumns(data) }, include: receiptInclude }),
   );
   if (!again) await audit(req, { action: 'receipt.created', entityType: 'receipt', entityId: r.id, summary: `created the draft ${r.refNo}`, after: { payee: r.payee, amount: data.amount } });
   // `again`: this is the receipt made by an earlier copy of the request; the page then saves its current answers into it.
   res.status(again ? 200 : 201).json({ receipt: await receiptDetail(req.auth!, r), ...(again ? { again: true } : {}) });
+});
+
+const mealQuery = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use the date format YYYY-MM-DD.').refine((s) => !Number.isNaN(Date.parse(`${s}T00:00:00Z`)), 'Enter a valid date.'),
+  classification: z.string().max(30).refine((c) => !!findChoice(c), 'Choose a classification.'),
+  id: z.coerce.number().int().positive().max(2_147_483_647).optional(),
+});
+
+/** For the form, as the answers stand: whether the meal rule lets this be sent. `id` is the saved receipt being edited. */
+receiptsRouter.get('/meal-check', requirePerm('receipt.create'), async (req, res) => {
+  const q = mealQuery.parse(req.query);
+  const auth = req.auth!;
+  const r = q.id ? await loadVisible(auth, q.id) : null;
+  if (r) assertOwner(auth, r);
+  const answers = { receiptDate: q.date, classification: q.classification };
+  // As it would be once these answers were saved: what an edit takes back is not counted for it.
+  const base = r ? { ...mealOf(r), ...mealAfterEdit(mealOf(r), answers) } : { id: null, encoderId: auth.user.id, status: 'draft', firstSentOn: null, mealSlotDate: null, mealException: null, mealExempt: false };
+  res.json({ meal: await mealCheck({ ...base, ...answers }) });
 });
 
 /* ---------- one receipt ---------- */
@@ -141,19 +193,29 @@ receiptsRouter.patch('/:id', requirePerm('receipt.create'), async (req, res) => 
   if (!canEditReceipt(r.status as ReceiptStatus)) throw conflict('This receipt can no longer be edited.', 'INVALID_STATE');
   const data = makeReceiptSchema(getSettings(), false).parse(req.body);
   await assertChargeLocation(data.chargeLocationId, r.chargeLocationId);
+  assertClassification(data.classification, r.classification);
   // Only the receipt as it was just read, and as a new version: it never lands on one that was submitted meanwhile, and a submit
   // that looked at the answers as they were before is refused.
   // A different date or amount undoes what was agreed for the old ones: the acceptance of an older receipt, its place in the batch it was
   // withdrawn from, and a request still waiting. A different date also ends the one-time pass on the date rule.
   const newDate = data.receiptDate !== dateOnly(r.receiptDate);
   const changed = newDate || Math.round(data.amount * 100) !== Math.round(Number(r.amount) * 100);
-  const reset: Prisma.ReceiptUncheckedUpdateManyInput = changed ? { batchLateAt: null, batchLateNote: null, wantBatchId: null, ...(newDate ? { dateRuleExempt: false } : {}) } : {};
+  const columns = formColumns(data);
+  // What was answered to a question that is retired now is kept: the form no longer shows it.
+  columns.extraAnswers = mergeAnswers(formConfig().questions, r.extraAnswers, columns.extraAnswers);
+  const classification = columns.classification ?? null;
+  const reset: Prisma.ReceiptUncheckedUpdateManyInput = {
+    ...(changed ? { batchLateAt: null, batchLateNote: null, wantBatchId: null, ...(newDate ? { dateRuleExempt: false } : {}) } : {}),
+    ...mealAfterEdit({ receiptDate: dateOnly(r.receiptDate), classification: r.classification }, { receiptDate: data.receiptDate, classification }),
+  };
+  // A request still waiting is about the receipt as it was: also gone when it stops (or starts) being a meal.
+  const stale = changed || inMealList(r.classification, getSettings()) !== inMealList(classification, getSettings());
   const cancelled = await prisma.$transaction(async (tx) => {
-    const done = await tx.receipt.updateMany({ where: { id: r.id, version: r.version, status: r.status }, data: { ...formColumns(data), ...reset, version: { increment: 1 } } });
+    const done = await tx.receipt.updateMany({ where: { id: r.id, version: r.version, status: r.status }, data: { ...columns, ...reset, version: { increment: 1 } } });
     if (!done.count) throw conflict('Someone else changed this receipt. Reload and try again.', 'RECORD_CHANGED');
-    return changed ? (await tx.batchRequest.updateMany({ where: { receiptId: r.id, status: 'pending' }, data: { status: 'cancelled', pendingReceiptId: null, decidedAt: new Date() } })).count : 0;
+    return stale ? (await tx.batchRequest.updateMany({ where: { receiptId: r.id, status: 'pending' }, data: { status: 'cancelled', pendingReceiptId: null, decidedAt: new Date() } })).count : 0;
   });
-  if (cancelled) await audit(req, { action: 'batch.request_cancelled', entityType: 'receipt', entityId: r.id, summary: 'request to accept it cancelled: the date or amount changed' });
+  if (cancelled) await audit(req, { action: 'batch.request_cancelled', entityType: 'receipt', entityId: r.id, summary: 'request to accept it cancelled: the date, amount or meal classification changed' });
   const updated = await prisma.receipt.findUniqueOrThrow({ where: { id: r.id }, include: receiptInclude });
   await audit(req, {
     action: 'receipt.updated', entityType: 'receipt', entityId: r.id, summary: 'updated the receipt',
@@ -194,7 +256,7 @@ receiptsRouter.post('/:id/copy', requirePerm('receipt.create'), async (req, res)
         seenCompany: r.seenCompany, seenTin: r.seenTin, seenAddress: r.seenAddress, noBirReason: r.noBirReason, invoiceNo: r.invoiceNo,
         vendorAddress: r.vendorAddress, vendorTin: r.vendorTin, transactionType: r.transactionType, vatType: r.vatType, vatableAmount: r.vatableAmount,
         vatAmount: r.vatAmount, vatExemptAmount: r.vatExemptAmount, discountAmount: r.discountAmount, withheld: r.withheld, whtRate: r.whtRate, whtAmount: r.whtAmount,
-        chargeLocationId: r.chargeLocationId,
+        chargeLocationId: r.chargeLocationId, extraAnswers: r.extraAnswers,
       },
       include: receiptInclude,
     }),
@@ -358,9 +420,12 @@ async function assertSubmittable(r: Awaited<ReturnType<typeof loadVisible>>) {
   if (!n) throw badRequest('Add at least one photo or PDF of the receipt before submitting.', 'NO_EVIDENCE');
   // Receipts made before the form changed, or imported from the old template, have no invoice answers yet.
   if (r.birInvoice === null || (r.birInvoice && !r.transactionType)) throw badRequest('Open the receipt and fill in the invoice details before submitting.', 'FORM_INCOMPLETE');
+  // Product: No. Service and rental: Yes. Saving the form checks this, but a receipt saved before the rule has not been.
+  const mismatch = r.birInvoice && getSettings().askWithholding ? withholdingMismatch(r.transactionType, r.withheld, dateOnly(r.receiptDate)) : '';
+  if (mismatch) throw badRequest(`Open the receipt and correct it before submitting. ${mismatch}`, 'WITHHOLDING_MISMATCH');
   // The VAT details must agree before the form can be submitted: always for the total, and for every amount when tax was withheld.
   const num = (v: { toString(): string } | null) => (v === null ? null : Number(v));
-  const blockers = vatChecks({ birInvoice: r.birInvoice, amount: Number(r.amount), vatType: r.vatType, vatableAmount: num(r.vatableAmount), vatAmount: num(r.vatAmount), vatExemptAmount: num(r.vatExemptAmount), withheld: r.withheld, whtRate: num(r.whtRate), whtAmount: num(r.whtAmount) }, getSettings()).filter((c) => c.level !== 'warn');
+  const blockers = vatChecks({ birInvoice: r.birInvoice, amount: Number(r.amount), vatType: r.vatType, vatableAmount: num(r.vatableAmount), vatAmount: num(r.vatAmount), vatExemptAmount: num(r.vatExemptAmount), withheld: r.withheld, whtRate: num(r.whtRate), whtAmount: num(r.whtAmount), receiptDate: dateOnly(r.receiptDate) }, getSettings()).filter((c) => c.level !== 'warn');
   if (blockers.length) throw badRequest(`Fix these before submitting: ${blockers.map((c) => c.message).join(' ')}`, blockers.some((c) => c.total) ? 'TOTAL_MISMATCH' : 'VAT_MISMATCH');
   // The last page of the form: where to charge, the person's own review, and (with a BIR invoice) the VAT-exempt amount and discount.
   const missing: string[] = [];
@@ -370,7 +435,10 @@ async function assertSubmittable(r: Awaited<ReturnType<typeof loadVisible>>) {
     const place = await prisma.chargeLocation.findUnique({ where: { id: r.chargeLocationId } });
     if (place && (await lacksDoctor(place))) missing.push('the doctor under where to charge');
   }
-  if (r.birInvoice && (r.vatExemptAmount === null || r.discountAmount === null)) missing.push('the VAT-exempt amount and discount');
+  // A question that is hidden is not asked, so it is not missing.
+  if (r.birInvoice && ((r.vatExemptAmount === null && !isHidden('vatExemptAmount')) || (r.discountAmount === null && !isHidden('discountAmount')))) missing.push('the VAT-exempt amount and discount');
+  // The questions an administrator added and made required.
+  for (const q of unanswered(formConfig().questions, r.classification, r.extraAnswers)) missing.push(`"${q.label}"`);
   if (missing.length) throw badRequest(`Open the receipt and complete ${missing.join(', ')} before submitting.`, 'FORM_INCOMPLETE');
   if (r.vendorTin && !isCompleteTin(r.vendorTin)) throw badRequest('Enter the complete vendor TIN (000-000-000-00000) before submitting.', 'TIN_INCOMPLETE');
   // A receipt saved before this rule: with nothing left to pay it could be approved and then never be marked as paid.
@@ -460,9 +528,19 @@ export async function runAction(req: import('express').Request, action: ReceiptA
   let batch: Awaited<ReturnType<typeof joinOnSubmit>> | null = null;
   const apply = () => prisma.$transaction(async (tx) => {
     // Submitting puts the receipt in its Med Ref's batch (opening one if there is none), or refuses a date the batch does not take.
-    if (action === 'submit') { batch = await joinOnSubmit(tx, r); Object.assign(data, batch.data); }
+    // The meal rule comes first: it holds the Med Ref's meals until this one is saved.
+    if (action === 'submit') {
+      Object.assign(data, await mealOnSubmit(tx, mealOf(r)));
+      batch = await joinOnSubmit(tx, r);
+      Object.assign(data, batch.data);
+    }
     const res = await tx.receipt.updateMany({ where: { id: r.id, version: r.version, status: r.status }, data });
     if (!res.count) throw conflict('Someone else changed this receipt. Reload and try again.', 'RECORD_CHANGED');
+    // Sent without needing the admin after all (the rule was changed, or the other meal was turned down): nothing is left to answer.
+    // After the receipt itself, in the order an edit takes them.
+    if (action === 'submit' && (await tx.batchRequest.count({ where: { receiptId: r.id, status: 'pending' } }))) {
+      await tx.batchRequest.updateMany({ where: { receiptId: r.id, status: 'pending' }, data: { status: 'cancelled', pendingReceiptId: null, decidedAt: now } });
+    }
     if (action === 'undo' && r.status === 'approved') await tx.reimbursementDocument.deleteMany({ where: { receiptId: r.id } });
     if (action === 'approve') {
       docNo = await nextDocNo(tx);
@@ -515,9 +593,9 @@ export async function runAction(req: import('express').Request, action: ReceiptA
   return receiptDetail(auth, fresh);
 }
 
-/* ---------- asking for an older receipt to be accepted ---------- */
+/* ---------- asking for a receipt to be accepted (older than the batch, or against the meal rule) ---------- */
 
-/** The Med Ref asks an admin to accept a receipt dated before their batch was opened. It stays a draft (or returned) while it waits. */
+/** The Med Ref asks an admin to accept a receipt that cannot be sent as it is. It stays a draft (or returned) while it waits. */
 receiptsRouter.post('/:id/late-request', requirePerm('receipt.create'), async (req, res) => {
   const auth = req.auth!;
   const r = await loadVisible(auth, idParam(req.params.id));
@@ -527,22 +605,31 @@ receiptsRouter.post('/:id/late-request', requirePerm('receipt.create'), async (r
   // The admin is only asked about a receipt that could be sent as it is.
   await assertSubmittable(r);
   const place = await placeOf(r);
-  if (!place.blocked) throw conflict('This receipt does not need a request. Submit it as usual.', 'NOT_NEEDED');
+  const meal = await mealCheck(mealOf(r));
+  // A date after today is a mistake to correct, not something to accept.
+  if (meal.problems.includes('future')) throw badRequest(meal.message!, 'MEAL_RULE');
+  const kinds: RequestKind[] = [
+    ...(place.blocked ? ['date' as const] : []),
+    ...(meal.problems.includes('late') ? ['meal_late' as const] : []),
+    ...(meal.problems.includes('second') ? ['meal_second' as const] : []),
+  ];
+  if (!kinds.length) throw conflict('This receipt does not need a request. Submit it as usual.', 'NOT_NEEDED');
   if (!place.batch) throw conflict('Open a batch first, then ask for this receipt to be accepted into it.', 'NO_OPEN_BATCH');
   const batch = place.batch;
   const row = await prisma.$transaction(async (tx) => {
-    // Not asked of a batch that is being closed at this very moment. A returned receipt stays in its batch, closed or not.
-    if (!place.stays && !(await tx.batch.updateMany({ where: { id: batch.id, closedAt: null }, data: { updatedAt: new Date() } })).count) {
+    // Not asked of a batch that is being closed at this very moment. A returned receipt stays in its batch, and a withdrawn one goes back
+    // to it, closed or not.
+    if (!place.stays && !place.returning && !(await tx.batch.updateMany({ where: { id: batch.id, closedAt: null }, data: { updatedAt: new Date() } })).count) {
       throw conflict(`Batch ${batch.code} was just closed. Open a new batch, then ask again.`, 'BATCH_CHANGED');
     }
-    return tx.batchRequest.create({ data: { receiptId: r.id, batchId: batch.id, requesterId: auth.user.id, reason, receiptDate: r.receiptDate, amount: r.amount, pendingReceiptId: r.id } });
+    return tx.batchRequest.create({ data: { receiptId: r.id, batchId: batch.id, requesterId: auth.user.id, reason, kinds: kinds.join(','), receiptDate: r.receiptDate, amount: r.amount, pendingReceiptId: r.id } });
   }).catch((e) => {
     if (isAlreadyOpen(e)) throw conflict('A request for this receipt is already waiting for an admin.', 'ALREADY_ASKED');
     throw e;
   });
-  await audit(req, { action: 'batch.request_made', entityType: 'receipt', entityId: r.id, summary: `asked for it to be accepted into batch ${place.batch.code}`, after: { note: reason, date: isoDate(r.receiptDate), requestId: row.id } });
+  await audit(req, { action: 'batch.request_made', entityType: 'receipt', entityId: r.id, summary: `asked for it to be accepted into batch ${place.batch.code}`, after: { note: reason, date: isoDate(r.receiptDate), why: kinds.map((k) => REQUEST_KIND_LABEL[k]).join(', '), requestId: row.id } });
   const admins = (await usersWithPermission('batch.override')).filter((id) => id !== auth.user.id);
-  await notify({ userIds: admins, type: 'batch.request', receiptId: r.id, text: `${auth.user.name} asks to include ${r.refNo} (${r.payee}), dated ${fmtDay(isoDate(r.receiptDate))}, in batch ${place.batch.code}: ${reason}` });
+  await notify({ userIds: admins, type: 'batch.request', receiptId: r.id, text: `${auth.user.name} asks to include ${r.refNo} (${r.payee}), dated ${fmtDay(isoDate(r.receiptDate))}, in batch ${place.batch.code} (${kinds.map((k) => REQUEST_KIND_LABEL[k].toLowerCase()).join(', ')}): ${reason}` });
   res.status(201).json({ receipt: await receiptDetail(auth, await loadVisible(auth, r.id)) });
 });
 
@@ -567,7 +654,7 @@ async function pendingRequest(auth: import('../types.js').AuthContext, receiptId
   return q;
 }
 
-/** Accepting sends the receipt into the batch, marked as accepted late with the Med Ref's reason, and on to the Checker. */
+/** Accepting sends the receipt into the batch, marked with what was accepted and the Med Ref's reason, and on to the Checker. */
 receiptsRouter.post('/:id/late-request/accept', requirePerm('batch.override'), async (req, res) => {
   const auth = req.auth!;
   const r = await loadVisible(auth, idParam(req.params.id));
@@ -577,18 +664,34 @@ receiptsRouter.post('/:id/late-request/accept', requirePerm('batch.override'), a
   }
   await assertSubmittable(r);
   const now = new Date();
+  // Older than the batch: asked about that, or it has come to be so since.
+  const older = parseRequestKinds(q.kinds).includes('date') || (await placeOf(r)).blocked;
+  // For the meal rule it counts as sent on the day it was asked about, however long the answer took.
+  const askedOn = dayIn(q.createdAt, getSettings().emailTimeZone);
+  const saved = mealOf(r);
+  const mealNow = { ...saved, firstSentOn: sentDay(saved.receiptDate, saved.firstSentOn, askedOn) };
   await prisma.$transaction(async (tx) => {
+    await holdMeals(tx, r.encoderId);
     const claimed = await tx.batchRequest.updateMany({ where: { id: q.id, status: 'pending' }, data: { status: 'accepted', pendingReceiptId: null, decidedById: auth.user.id, decidedAt: now } });
     if (!claimed.count) throw conflict('This request was just answered or cancelled.', 'NO_REQUEST');
-    // A returned receipt stays in the batch it is in; a draft goes into the batch that was asked about, if that is still open.
-    if (!r.batchId) {
+    const meal = await mealCheck(mealNow, tx);
+    if (meal.problems.includes('future')) throw conflict(meal.message!, 'MEAL_RULE');
+    const exception: MealException | null = meal.problems.includes('second') ? 'extra' : meal.problems.includes('late') ? 'late' : null;
+    // A returned receipt stays in the batch it is in, and a withdrawn one goes back to its own; any other draft goes into the batch
+    // that was asked about, if that is still open.
+    if (!r.batchId && r.wantBatchId !== q.batchId) {
       const held = await tx.batch.updateMany({ where: { id: q.batchId, closedAt: null }, data: { updatedAt: now } });
       if (!held.count) throw conflict(`Batch ${q.batch.code} has been closed. The Med Ref has to ask again.`, 'BATCH_CHANGED');
       if ((await tx.receipt.count({ where: { batchId: q.batchId } })) >= BATCH_MAX) throw conflict(`Batch ${q.batch.code} is full (${BATCH_MAX} receipts). The Med Ref has to close it, then ask again.`, 'BATCH_FULL');
     }
     const done = await tx.receipt.updateMany({
       where: { id: r.id, version: r.version, status: r.status },
-      data: { ...submitData(now), status: 'submitted', version: { increment: 1 }, returnIssues: null, batchId: r.batchId ?? q.batchId, wantBatchId: null, batchLateAt: now, batchLateNote: q.reason },
+      data: {
+        ...submitData(now), status: 'submitted', version: { increment: 1 }, returnIssues: null, batchId: r.batchId ?? q.batchId, wantBatchId: null,
+        ...(older ? { batchLateAt: now, batchLateNote: q.reason } : {}),
+        ...sentMarks(mealNow, askedOn),
+        ...(exception ? { mealException: exception, mealNote: q.reason } : {}),
+      },
     });
     if (!done.count) throw conflict('This receipt changed meanwhile. Reload and try again.', 'RECORD_CHANGED');
   });

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { canViewBatches, classificationText, cleanText, fixStepFor, issueLabel, issuesFor, netAmount, STATUS_LABEL, TRANSACTION_LABEL, VAT_LABEL, REQUEST_REASON_MAX, type ReceiptAction, type ReturnIssueCode } from '@reimsys/shared';
+import { answerText, canViewBatches, classificationText, cleanText, deductionsOf, fixStepFor, formConfig, issueLabel, issuesFor, netAmount, wordOr, STATUS_LABEL, TRANSACTION_LABEL, VAT_LABEL, REQUEST_REASON_MAX, MEAL_EXCEPTION_LABEL, REQUEST_KIND_LABEL, type ReceiptAction, type ReturnIssueCode } from '@reimsys/shared';
 import { ApiError, api, errMsg, fmtDate, fmtDateTime, money, printUrl } from '../api';
 import { useAuth } from '../auth';
 import { Comments } from '../components/Comments';
@@ -10,6 +10,7 @@ import { OpenBatchButton, refreshBatches } from '../components/MyBatch';
 import { PayDialog } from '../components/PayDialog';
 import type { HistoryItem, ReceiptDetail } from '../types';
 import { Empty, Icon, isGone, LoadProblem, Modal, StatusPill, useToast } from '../ui';
+import { ReasonModal } from '../components/ReasonModal';
 
 const COPY: Record<ReceiptAction, { label: string; icon: string; cls: string; title: string; desc: string; field: string; ok: string }> = {
   withdraw: { label: 'Withdraw', icon: 'undo', cls: '', title: 'Withdraw this receipt', desc: 'It goes back to Draft so you can change it. Checkers will no longer see it until you submit it again.', field: 'Why are you withdrawing it', ok: 'Withdrawn. It is a draft again.' },
@@ -77,7 +78,7 @@ export function ReceiptDetailPage() {
     },
     onError: (e) => { toast(errMsg(e), 'bad'); setModal(null); setAskEdit(false); refreshBatches(qc); },
   });
-  // The request to accept an older receipt: made or cancelled by its Med Ref, answered by an admin.
+  // The request to accept a receipt: made or cancelled by its Med Ref, answered by an admin.
   const request = useMutation({
     mutationFn: ({ what, text, requestId }: { what: 'ask' | 'cancel' | 'accept' | 'reject'; text?: string; requestId?: number }) =>
       what === 'ask' ? api<{ receipt?: ReceiptDetail }>(`/receipts/${id}/late-request`, { method: 'POST', body: { reason: text } })
@@ -110,7 +111,11 @@ export function ReceiptDetailPage() {
   if (q.isError && !r) return <LoadProblem what="This receipt" error={q.error} onRetry={() => void q.refetch()} />;
   if (!r || !me) return <div className="empty">Loading…</div>;
   // Only an invoice has tax withheld or a discount to take off the gross amount.
-  const net = r.form.birInvoice ? netAmount({ amount: r.amount, discountAmount: r.form.discountAmount, withheld: r.form.withheld, whtAmount: r.form.whtAmount }) : null;
+  const net = r.form.birInvoice ? netAmount({ amount: r.amount, discountAmount: r.form.discountAmount, withheld: r.form.withheld, whtAmount: r.form.whtAmount, receiptDate: r.receiptDate }) : null;
+  // What the tax rule of the invoice date takes off the gross amount.
+  const off = deductionsOf({ amount: r.amount, discountAmount: r.form.discountAmount, withheld: r.form.withheld, whtAmount: r.form.whtAmount, receiptDate: r.receiptDate });
+  // The questions an administrator added: the ones with an answer, and the ones that are asked and still unanswered.
+  const ownQs = formConfig().questions.filter((x) => r.form.extra?.[x.id] || (x.active && (!x.classifications.length || x.classifications.includes(r.form.classification ?? ''))));
 
   // A reviewer must have opened the evidence since the last submission before checking.
   const since = r.status === 'checked' ? r.checkedAt ?? r.submittedAt : r.submittedAt;
@@ -124,10 +129,17 @@ export function ReceiptDetailPage() {
   const firstStep = r.returnIssues.map(fixStepFor).find((s) => s) ?? null;
   const modalCfg = modal ? COPY[modal] : null;
   const waiting = r.lateRequest?.status === 'pending';
-  // Dated before the batch: it is not submitted but asked about. While a request waits there is nothing to submit.
-  const blocked = !!r.place?.blocked;
+  // Dated before the batch, or against the meal rule: it is not submitted but asked about. While a request waits there is nothing to submit.
+  const dateStop = !!r.place?.blocked;
+  const mealStop = !!r.place && !!r.meal?.blocked;
+  // A date after today is not something to ask about: it has to be corrected.
+  const wrongDate = mealStop && r.meal!.problems.includes('future');
+  const blocked = dateStop || mealStop;
   const shownActions = actions.filter((a) => !(a.action === 'submit' && (blocked || waiting)));
-  const mayAsk = blocked && !waiting && actions.some((a) => a.action === 'submit');
+  const stopped = blocked && !waiting && actions.some((a) => a.action === 'submit');
+  const mayAsk = stopped && !wrongDate;
+  const kinds = r.lateRequest?.kinds ?? [];
+  const aboutMeal = kinds.some((k) => k !== 'date');
   const submitNow = () => (r.place && !r.place.code ? setAskOpen(true) : act.mutate({ action: 'submit' }));
   // A submitted receipt is not edited where it is (a Checker may be reading it): Edit takes it back first, so it follows Withdraw's rules.
   const editByTakingBack = actions.some((a) => a.action === 'withdraw');
@@ -138,7 +150,7 @@ export function ReceiptDetailPage() {
       <div className="dh">
         <div className="ttl">
           <h1>{r.payee}</h1>
-          <div className="meta"><StatusPill status={r.status} /><span className="muted">{r.refNo}</span>{r.batch && (canViewBatches(can) || r.isOwner ? <Link className="pill s-chk" to={`/batches/${r.batch.id}`} title="Open the batch" style={{ textDecoration: 'none' }}>Batch {r.batch.code}</Link> : <span className="muted">Batch {r.batch.code}</span>)}{r.batchLateAt && <span className="pill late" title={'Accepted late: ' + (r.batchLateNote ?? '')} data-testid="late-pill">Accepted late: {r.batchLateNote}</span>}{r.wantBatch && <span className="pill s-draft" data-testid="want-batch">Goes back to {r.wantBatch.code} when submitted</span>}<span className="amt-big">{money(r.amount)}</span></div>
+          <div className="meta"><StatusPill status={r.status} /><span className="muted">{r.refNo}</span>{r.batch && (canViewBatches(can) || r.isOwner ? <Link className="pill s-chk" to={`/batches/${r.batch.id}`} title="Open the batch" style={{ textDecoration: 'none' }}>Batch {r.batch.code}</Link> : <span className="muted">Batch {r.batch.code}</span>)}{r.batchLateAt && <span className="pill late" title={'Accepted late: ' + (r.batchLateNote ?? '')} data-testid="late-pill">Accepted late: {r.batchLateNote}</span>}{r.mealException && <span className="pill late" title={`${MEAL_EXCEPTION_LABEL[r.mealException]}: ${r.mealNote ?? ''}`} data-testid="meal-pill">{MEAL_EXCEPTION_LABEL[r.mealException]}{r.batchLateAt ? '' : `: ${r.mealNote ?? ''}`}</span>}{r.wantBatch && <span className="pill s-draft" data-testid="want-batch">Goes back to {r.wantBatch.code} when submitted</span>}<span className="amt-big">{money(r.amount)}</span></div>
         </div>
         <div className="actionbar">
           {r.canEdit && <Link className="btn" to={`/receipts/${r.id}/edit`}><Icon name="edit" size={18} />Edit</Link>}
@@ -157,10 +169,16 @@ export function ReceiptDetailPage() {
         </div>
       </div>
 
-      {mayAsk && (
+      {stopped && dateStop && (
         <div className="callout warn" data-testid="date-blocked">
           <Icon name="info" />
           <div><b>Dated before your batch</b><span>This receipt is dated {fmtDate(r.receiptDate)}. {r.place!.code ? `Batch ${r.place!.code} takes receipts dated ${fmtDate(r.place!.openedOn!)} or later. If it really belongs there, ask an admin to accept it, with your reason.` : 'A batch opened today takes receipts from today only. Open a batch, then ask an admin to accept this one.'}{r.lateRequest?.status === 'rejected' ? '' : ' If the date is wrong, edit it.'}</span></div>
+        </div>
+      )}
+      {stopped && mealStop && (
+        <div className="callout warn" data-testid="meal-blocked">
+          <Icon name="info" />
+          <div><b>{wrongDate ? 'Check the date' : 'This meal receipt needs an admin'}</b><span>{r.meal!.message}{wrongDate || dateStop ? '' : r.place!.code ? ' Ask for it to be accepted, with your reason.' : ' Open a batch, then ask for it to be accepted, with your reason.'}</span></div>
         </div>
       )}
       {r.lateRequest?.status === 'rejected' && (
@@ -172,14 +190,14 @@ export function ReceiptDetailPage() {
       {waiting && !r.canAnswerRequest && (
         <div className="callout" data-testid="request-pending">
           <Icon name="info" />
-          <div><b>Waiting for an admin</b><span>Asked to be accepted into batch {r.lateRequest!.batchCode}: “{r.lateRequest!.reason}”. Changing the date or amount cancels the request.</span>
+          <div><b>Waiting for an admin</b><span>Asked to be accepted into batch {r.lateRequest!.batchCode} ({kinds.map((k) => REQUEST_KIND_LABEL[k].toLowerCase()).join(', ')}): “{r.lateRequest!.reason}”. {aboutMeal ? 'Changing the date or amount, or no longer calling it a meal, cancels the request.' : 'Changing the date or amount cancels the request.'}</span>
             {r.isOwner && <button type="button" className="btn sm ghost" style={{ marginTop: 6 }} disabled={request.isPending} onClick={() => request.mutate({ what: 'cancel' })}>Cancel request</button>}</div>
         </div>
       )}
       {waiting && r.canAnswerRequest && (
         <div className="callout warn" data-testid="answer-request">
           <Icon name="info" />
-          <div><b>{r.lateRequest!.requester} asks to include this older receipt in batch {r.lateRequest!.batchCode}</b><span>Dated {fmtDate(r.receiptDate)}. Reason: “{r.lateRequest!.reason}”</span><span>Look at the proof first. Accepting sends it to the Checker.</span>
+          <div><b>{r.lateRequest!.requester} asks to include this {aboutMeal ? (kinds.includes('date') ? 'older meal receipt' : 'meal receipt') : 'older receipt'} in batch {r.lateRequest!.batchCode}</b><span style={{ display: 'block' }}>Dated {fmtDate(r.receiptDate)}. Reason: “{r.lateRequest!.reason}”</span>{r.meal?.message && <span style={{ display: 'block' }} data-testid="answer-meal">{r.meal.message}</span>}<span style={{ display: 'block' }}>Look at the proof first. Accepting sends it to the Checker.</span>
             <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
               <button type="button" className="btn sm ok" disabled={request.isPending} onClick={() => request.mutate({ what: 'accept', requestId: r.lateRequest!.id })} data-testid="accept-request">Accept</button>
               <button type="button" className="btn sm bad" disabled={request.isPending} onClick={() => { setAnswering(r.lateRequest!.id); setAsking('reject'); }} data-testid="reject-request">Do not accept</button>
@@ -275,16 +293,16 @@ export function ReceiptDetailPage() {
             <div className="card-h"><h3>Details</h3></div>
             <div className="card-b">
               <dl className="dl">
-                <dt>Vendor</dt><dd>{r.payee}</dd>
-                {r.form.vendorAddress && <><dt>Vendor address</dt><dd>{r.form.vendorAddress}</dd></>}
-                {r.form.vendorTin && <><dt>Vendor TIN</dt><dd>{r.form.vendorTin}</dd></>}
-                <dt>Invoice no.</dt><dd>{r.form.invoiceNo || '-'}</dd>
-                <dt>Invoice date</dt><dd>{fmtDate(r.receiptDate)}</dd>
+                <dt>{wordOr('payee', 'Vendor')}</dt><dd>{r.payee}</dd>
+                {r.form.vendorAddress && <><dt>{wordOr('vendorAddress', 'Vendor address')}</dt><dd>{r.form.vendorAddress}</dd></>}
+                {r.form.vendorTin && <><dt>{wordOr('vendorTin', 'Vendor TIN')}</dt><dd>{r.form.vendorTin}</dd></>}
+                <dt>{wordOr('invoiceNo', 'Invoice no.')}</dt><dd>{r.form.invoiceNo || '-'}</dd>
+                <dt>{wordOr('receiptDate', 'Invoice date')}</dt><dd>{fmtDate(r.receiptDate)}</dd>
                 <dt>Type</dt><dd>{r.form.transactionType ? TRANSACTION_LABEL[r.form.transactionType as keyof typeof TRANSACTION_LABEL] ?? r.form.transactionType : r.category?.name ?? '-'}</dd>
-                <dt>Gross amount</dt><dd>{money(r.amount)}</dd>
+                <dt>{wordOr('amount', 'Gross amount')}</dt><dd>{money(r.amount)}</dd>
                 {net !== null && <><dt>Net amount</dt><dd>{money(net)}</dd></>}
                 <dt>Encoded by</dt><dd>{r.encoder.name}</dd>
-                <dt>Description</dt><dd>{r.description || '-'}</dd>
+                <dt>{wordOr('description', 'Description')}</dt><dd>{r.description || '-'}</dd>
                 {r.checkedBy && <><dt>Checked by</dt><dd>{r.checkedBy}{r.checkedAt ? ` · ${fmtDateTime(r.checkedAt)}` : ''}</dd></>}
                 {r.checkNote && <><dt>Checker remarks</dt><dd>{r.checkNote}</dd></>}
                 {r.decidedBy && <><dt>Decided by</dt><dd>{r.decidedBy}{r.decidedAt ? ` · ${fmtDateTime(r.decidedAt)}` : ''}</dd></>}
@@ -301,8 +319,9 @@ export function ReceiptDetailPage() {
                 <dl className="dl">
                   <dt>BIR-registered invoice</dt><dd>{yn(r.form.birInvoice)}</dd>
                   {r.form.birInvoice && <><dt>Invoice under the company</dt><dd>{r.form.invoiceUnderCompany === null ? 'Yes' : yn(r.form.invoiceUnderCompany)}</dd></>}
-                  {r.form.classification && <><dt>Classification</dt><dd>{classificationText(r.form.classification, r.form.classificationOther)}</dd></>}
-                  {r.form.reasonForSpending && <><dt>Reason for spending</dt><dd>{r.form.reasonForSpending}</dd></>}
+                  {r.form.classification && <><dt>{wordOr('classification', 'Classification')}</dt><dd>{classificationText(r.form.classification, r.form.classificationOther)}</dd></>}
+                  {r.form.reasonForSpending && <><dt>{wordOr('reasonForSpending', 'Reason for spending')}</dt><dd>{r.form.reasonForSpending}</dd></>}
+                  {ownQs.map((x) => <Fragment key={x.id}><dt>{x.label}</dt><dd data-testid={`own-answer-${x.id}`}>{r.form.extra?.[x.id] ? (x.kind === 'date' ? fmtDate(r.form.extra[x.id]!) : answerText(x, r.form.extra[x.id]!)) : '-'}{!x.active && <small className="muted"> (no longer asked)</small>}</dd></Fragment>)}
                   {r.form.chargeLocation && <><dt>Where to charge</dt><dd>{r.form.chargeLocation.name}</dd></>}
                   {r.form.birInvoice && r.form.invoiceUnderCompany !== false && (
                     <>
@@ -313,15 +332,15 @@ export function ReceiptDetailPage() {
                   )}
                   {r.form.birInvoice && (
                     <>
-                      <dt>VAT</dt><dd>{r.form.vatType ? VAT_LABEL[r.form.vatType as keyof typeof VAT_LABEL] ?? r.form.vatType : '-'}</dd>
-                      <dt>Vatable amount</dt><dd>{r.form.vatableAmount === null ? '-' : money(r.form.vatableAmount)}</dd>
-                      <dt>VAT amount</dt><dd>{r.form.vatAmount === null ? '-' : money(r.form.vatAmount)}</dd>
-                      <dt>VAT-exempt amount</dt><dd>{r.form.vatExemptAmount === null ? '-' : money(r.form.vatExemptAmount)}</dd>
-                      <dt>Discount</dt><dd>{r.form.discountAmount === null ? '-' : money(r.form.discountAmount)}</dd>
-                      <dt>Tax withheld</dt><dd>{yn(r.form.withheld)}</dd>
+                      <dt>{wordOr('vatType', 'VAT')}</dt><dd>{r.form.vatType ? VAT_LABEL[r.form.vatType as keyof typeof VAT_LABEL] ?? r.form.vatType : '-'}</dd>
+                      <dt>{wordOr('vatableAmount', 'Vatable amount')}</dt><dd>{r.form.vatableAmount === null ? '-' : money(r.form.vatableAmount)}</dd>
+                      <dt>{wordOr('vatAmount', 'VAT amount')}</dt><dd>{r.form.vatAmount === null ? '-' : money(r.form.vatAmount)}</dd>
+                      <dt>{wordOr('vatExemptAmount', 'VAT-exempt amount')}</dt><dd>{r.form.vatExemptAmount === null ? '-' : money(r.form.vatExemptAmount)}</dd>
+                      <dt>{wordOr('discountAmount', 'Discount')}</dt><dd>{r.form.discountAmount === null ? '-' : money(r.form.discountAmount)}</dd>
+                      <dt>{wordOr('withheld', 'Tax withheld')}</dt><dd>{yn(r.form.withheld)}</dd>
                       {r.impact.computable && r.impact.potentialLoss > 0 && r.form.withheld === false && <><dt>Potential loss</dt><dd>{money(r.impact.potentialLoss)} <br /><small className="muted">Estimate only. Without withholding, the {r.impact.rate}% applies to {money(r.impact.gross)} ({money(r.impact.ifNo)}) instead of {money(r.impact.net)} ({money(r.impact.ifYes)}).</small></dd></>}
                       {r.form.withheld && <><dt>Withholding</dt><dd>{r.form.whtRate}% · {r.form.whtAmount === null ? '-' : money(r.form.whtAmount)}</dd></>}
-                      {net !== null && <><dt>Net amount</dt><dd>{money(net)}<br /><small className="muted">Gross {money(r.amount)} less tax withheld {money(r.form.withheld ? r.form.whtAmount ?? 0 : 0)} and discount {money(r.form.discountAmount ?? 0)}</small></dd></>}
+                      {net !== null && <><dt>Net amount</dt><dd>{money(net)}<br /><small className="muted">Gross {money(r.amount)} less tax withheld {money(off.tax)} and discount {money(off.discount)}</small></dd></>}
                     </>
                   )}
                 </dl>
@@ -357,7 +376,7 @@ export function ReceiptDetailPage() {
       )}
       {asking && <ReasonModal
         title={asking === 'ask' ? `Ask to accept ${r.refNo}` : 'Do not accept it'}
-        intro={asking === 'ask' ? `Say why a receipt dated ${fmtDate(r.receiptDate)} belongs in batch ${r.place?.code}. An admin reads this.` : 'The Med Ref will see your reason.'}
+        intro={asking !== 'ask' ? 'The Med Ref will see your reason.' : mealStop ? `Say why this meal receipt dated ${fmtDate(r.receiptDate)} should be accepted into batch ${r.place?.code}. An admin reads this.` : `Say why a receipt dated ${fmtDate(r.receiptDate)} belongs in batch ${r.place?.code}. An admin reads this.`}
         label={asking === 'ask' ? 'Why should it be accepted' : 'Why not'}
         button={asking === 'ask' ? 'Send request' : 'Do not accept'}
         max={REQUEST_REASON_MAX}
@@ -383,18 +402,6 @@ export function ReceiptDetailPage() {
       {payOpen && <PayDialog payee={r.encoder.name} lines={[{ id: r.id, refNo: r.refNo, vendor: r.payee, amount: r.amount, toPay: r.toPay, deducted: r.deducted, version: r.version }]} onClose={() => setPayOpen(false)} onDone={() => { setPayOpen(false); refresh(); }} />}
       {modal && modalCfg && <NoteModal receipt={r} action={modal} cfg={modalCfg} required={r.actions.find((a) => a.action === modal)?.note === 'required'} busy={act.isPending} onClose={() => setModal(null)} onSubmit={(note, seen, issues) => act.mutate({ action: modal, note, seen, issues })} />}
     </>
-  );
-}
-
-/** A few words that are required: why an older receipt should be accepted, or why not. */
-function ReasonModal({ title, intro, label, button, max, busy, onClose, onSubmit }: { title: string; intro: string; label: string; button: string; max: number; busy: boolean; onClose: () => void; onSubmit: (text: string) => void }) {
-  const [text, setText] = useState('');
-  return (
-    <Modal title={title} onClose={onClose}>
-      <p>{intro}</p>
-      <label className="f"><span>{label}</span><textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Required" maxLength={max} autoFocus /></label>
-      <div className="btns"><button type="button" className="btn" onClick={onClose}>Cancel</button><button type="button" className="btn pri" disabled={cleanText(text).length < 4 || busy} onClick={() => onSubmit(cleanText(text))}>{button}</button></div>
-    </Modal>
   );
 }
 

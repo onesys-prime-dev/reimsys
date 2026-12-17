@@ -2,6 +2,7 @@
 // checking and approving while it is open, paying only after it is closed, withdraw and return, reopening, and two presses at once.
 // Needs the API (4000) running and the seed applied. It closes the demo Med Refs' batches and deletes their blocking drafts, so
 // use it on a test database only. Usage: node e2e/batch-flow.mjs
+import { spawnSync } from 'node:child_process';
 import { B, F, H, PNG, call, checker, closeBatch, daysAgo, login, loginAll, makeDraft, makeInReview, pay, tag, today } from './payment-helpers.mjs';
 
 const { ok, done } = checker();
@@ -244,14 +245,12 @@ const clean = closeRes.s === 200
   : err(closeRes) === 'DRAFTS_WAITING' && !m1.closed;
 ok('nothing slips into a batch after it is closed', clean, JSON.stringify([closeRes.s, err(closeRes), subRes.s, err(subRes), after.status, after.batch?.code, m1.code]));
 
-console.log('\nA receipt an admin imports');
-const csv = `payee,receipt_date,amount,encoder_email\nImported old ${tag},${daysAgo(30)},45,ana.reyes@example.com\n`;
-const form = new FormData();
-form.append('file', new Blob([csv], { type: 'text/csv' }), 'old.csv');
-const prev = await (await fetch(`${B}/imports`, { method: 'POST', headers: H(U.admin, false), body: form })).json();
-ok('(set up) the Super Admin imports an old receipt for her', prev.validRows === 1 && (await call(U.admin, 'POST', `/imports/${prev.id}/confirm`, {})).s === 200, JSON.stringify(prev));
-const imported = (await call(U.ana, 'GET', `/receipts?q=${encodeURIComponent(`"Imported old ${tag}"`)}`)).d.items[0];
-ok('it is accepted whatever its date', imported && (await get(U.ana, imported)).place.blocked === false);
+console.log('\nA receipt saved before the date rule');
+if (process.env.MYSQL) {
+  const oldOne = (await call(U.ana, 'POST', '/receipts', { payee: `Saved before the rule ${tag}`, receiptDate: daysAgo(30), amount: 45, ...F })).d.receipt;
+  spawnSync(process.env.MYSQL, ['-uroot', 'reimsys', '-N', '-B', '-e', `UPDATE receipt SET dateRuleExempt = 1 WHERE id = ${oldOne.id}`]);
+  ok('it is accepted whatever its date', (await get(U.ana, oldOne)).place.blocked === false);
+} else console.log('  skip  a receipt saved before the date rule (set MYSQL to the test database client)');
 
 console.log('\nWhen a Med Ref’s account is switched off');
 await closeBatch(U, 'mark');

@@ -5,7 +5,7 @@ export type LiveState = 'connecting' | 'live' | 'offline';
 
 /** Which screens' data to refresh when the server says an area changed. */
 const REFRESH: Record<string, string[]> = {
-  receipts: ['receipts', 'receipt', 'dashboard', 'history', 'comments', 'encoders', 'report-preview', 'report-data', 'batches', 'batch', 'my-batch', 'batch-requests', 'payments-queue'],
+  receipts: ['receipts', 'receipt', 'dashboard', 'history', 'comments', 'encoders', 'report-preview', 'report-data', 'batches', 'batch', 'my-batch', 'batch-requests', 'payments-queue', 'meal-check'],
   notifications: ['notifications'],
   reports: ['reports', 'report-data'],
   access: ['users', 'roles', 'permissions', 'user-sessions', 'dashboard'],
@@ -13,7 +13,7 @@ const REFRESH: Record<string, string[]> = {
   categories: ['categories'],
   emails: ['email-log', 'email-status'],
   audit: ['audit', 'my-activity', 'dashboard'],
-  settings: ['mail-settings', 'email-templates', 'email-status', 'app-settings', 'company'],
+  settings: ['mail-settings', 'email-templates', 'email-status', 'app-settings', 'company', 'meal-check', 'form', 'form-versions'],
 };
 const EVERYTHING = [...new Set(Object.values(REFRESH).flat())];
 

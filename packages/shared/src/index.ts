@@ -21,7 +21,6 @@ export interface PermissionDef { code: string; label: string; group: string }
 export const PERMISSIONS: PermissionDef[] = [
   { code: 'receipt.create', label: 'Create and edit own receipts', group: 'Receipts' },
   { code: 'receipt.view_all', label: 'View all receipts', group: 'Receipts' },
-  { code: 'receipt.import', label: 'Import CSV or XLSX', group: 'Receipts' },
   { code: 'evidence.view', label: 'View evidence (logged)', group: 'Evidence' },
   { code: 'evidence.download', label: 'Download evidence', group: 'Evidence' },
   { code: 'evidence.print', label: 'Print evidence', group: 'Evidence' },
@@ -43,7 +42,6 @@ const ALL: RoleCode[] = ['medref', 'checker', 'approver', 'accounting', 'manager
 export const DEFAULT_GRANTS: Record<string, RoleCode[]> = {
   'receipt.create': ['medref'],
   'receipt.view_all': ['checker', 'manager', 'admin'],
-  'receipt.import': ['medref', 'admin'],
   'evidence.view': ALL,
   'evidence.download': ALL,
   'evidence.print': ALL,
@@ -174,6 +172,7 @@ export interface SessionInfo {
 export * from './receipts';
 export * from './payments';
 export * from './batches';
+export * from './mealRule';
 export * from './search';
 export * from './returnIssues';
 export * from './privacy';
@@ -184,6 +183,8 @@ export * from './emailSchedules';
 export * from './appearance';
 export * from './settings';
 export * from './tax';
+export * from './taxRules';
+export * from './formConfig';
 
 export const mailSettingsSchema = z.object({
   host: z.string().trim().min(1, 'Enter the mail server address.').max(255).regex(/^[A-Za-z0-9.-]+$/, 'The server address should look like smtp.gmail.com.'),

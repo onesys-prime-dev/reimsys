@@ -1,4 +1,4 @@
-// End-to-end check of the full workflow against a running API (http://localhost:4000).
+// End-to-end check of the full workflow against a running API (http://localhost:5173).
 // Usage: node e2e/api-flow.mjs
 const BASE = process.env.API ?? 'http://localhost:4000/api';
 import { execFileSync } from 'node:child_process';
@@ -196,17 +196,9 @@ for (const format of ['csv', 'xlsx', 'pdf']) {
 }
 check('reports of other people are private', (await mark.req('GET', '/reports')).data.reports.every((x) => x.requestedBy === 'Mark Dela Cruz'));
 
-console.log('\nImport and export');
-const csv = `payee,receipt_date,amount,category,description\nImport Store A ${stamp},${DAY},150.25,Medicine,ok\nImport Store B,${DAY},abc,Medicine,bad amount\nImport Store C,not-a-date,99,Medicine,bad date\n`;
-const imf = new FormData(); imf.append('file', new Blob([csv], { type: 'text/csv' }), 'import.csv');
-const pv = await ana.req('POST', '/imports', imf);
-check('import preview finds 1 valid and 2 bad rows', pv.status === 201 && pv.data.validRows === 1 && pv.data.errorCount === 2, JSON.stringify(pv.data));
-const cf = await ana.post(`/imports/${pv.data.id}/confirm`);
-check('import creates drafts only for valid rows', cf.data?.created === 1);
-check('import cannot be confirmed twice', (await ana.post(`/imports/${pv.data.id}/confirm`)).status === 409);
-check('checker cannot import', (await liza.post('/imports')).status === 403);
+console.log('\nExport');
 const ex = await ana.req('GET', '/receipts/export?format=csv', undefined, { raw: true });
-check('export contains imported row', (await ex.text()).includes('Import Store A ' + stamp));
+check('export lists the receipts', (await ex.text()).includes(stamp));
 
 console.log('\nUndo a decision, comments, bulk actions');
 {

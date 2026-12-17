@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api, errMsg, fmtDateTime } from '../api';
+import { ExportButton } from '../components/ExportPreview';
 import { Empty, Icon, useToast } from '../ui';
 
 interface Item {
@@ -10,7 +11,7 @@ interface Item {
 interface Result { total: number; page: number; pageSize: number; items: Item[] }
 
 const lc = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
-const GROUPS = [['', 'All activity'], ['auth.', 'Sign in and security'], ['receipt.', 'Receipts and decisions'], ['evidence.', 'Evidence access'], ['document.', 'Documents'], ['payment.', 'Payments'], ['report.', 'Reports'], ['import.', 'Imports'], ['user.', 'Users'], ['role.', 'Roles and permissions'], ['profile.', 'Profiles']];
+const GROUPS = [['', 'All activity'], ['auth.', 'Sign in and security'], ['receipt.', 'Receipts and decisions'], ['evidence.', 'Evidence access'], ['document.', 'Documents'], ['payment.', 'Payments'], ['report.', 'Reports'], ['user.', 'Users'], ['role.', 'Roles and permissions'], ['profile.', 'Profiles']];
 
 export function AuditPage() {
   const [tab, setTab] = useState<'log' | 'email'>('log');
@@ -55,7 +56,7 @@ function Activity() {
         <select style={{ width: 'auto' }} value={action} aria-label="Activity type" onChange={(e) => { setAction(e.target.value); reset(); }}>{GROUPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
         <input type="date" style={{ width: 'auto' }} value={from} aria-label="From date" onChange={(e) => { setFrom(e.target.value); reset(); }} />
         <input type="date" style={{ width: 'auto' }} value={to} aria-label="To date" onChange={(e) => { setTo(e.target.value); reset(); }} />
-        <a className="btn" style={{ marginLeft: 'auto' }} href={`/api/audit/export?${ex}`}><Icon name="download" size={18} />Export CSV</a>
+        <span style={{ marginLeft: 'auto' }}><ExportButton path="/audit/export" qs={ex.toString()} label="Export CSV" testId="export-audit"><Icon name="download" size={18} />Export CSV</ExportButton></span>
         </div>
       </div>
       </div>

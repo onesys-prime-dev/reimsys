@@ -68,45 +68,7 @@ describe('cross-site protection', () => {
   });
 });
 
-import { assertSafeZip } from '../src/lib/zipGuard';
 import { neutraliseFormula, toCsv as csvOf } from '../src/lib/reports';
-import zlib from 'node:zlib';
-
-/** Builds a minimal zip with one entry that claims a given uncompressed size. Only the table of contents matters to the guard. */
-function fakeZip(entries: { name: string; compressed: number; uncompressed: number }[]) {
-  const dir: Buffer[] = [];
-  for (const e of entries) {
-    const h = Buffer.alloc(46 + e.name.length);
-    h.writeUInt32LE(0x02014b50, 0); h.writeUInt32LE(e.compressed, 20); h.writeUInt32LE(e.uncompressed, 24); h.writeUInt16LE(e.name.length, 28);
-    h.write(e.name, 46); dir.push(h);
-  }
-  const cd = Buffer.concat(dir);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10); end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(0, 16);
-  return Buffer.concat([cd, end]);
-}
-
-describe('spreadsheet upload guard', () => {
-  it('accepts an ordinary small spreadsheet', () => {
-    expect(() => assertSafeZip(fakeZip([{ name: 'xl/worksheets/sheet1.xml', compressed: 20_000, uncompressed: 90_000 }, { name: '[Content_Types].xml', compressed: 400, uncompressed: 1200 }]))).not.toThrow();
-  });
-  it('refuses a zip bomb: a tiny file that claims to expand to gigabytes', () => {
-    expect(() => assertSafeZip(fakeZip([{ name: 'xl/worksheets/sheet1.xml', compressed: 4_000, uncompressed: 2_000_000_000 }]))).toThrow(/safely/);
-  });
-  it('refuses a high squeeze ratio even when the total is smaller', () => {
-    expect(() => assertSafeZip(fakeZip([{ name: 'a.xml', compressed: 1_000, uncompressed: 50_000_000 }]))).toThrow(/safely/);
-  });
-  it('refuses a zip with a huge number of parts', () => {
-    expect(() => assertSafeZip(fakeZip(Array.from({ length: 400 }, (_, i) => ({ name: `p${i}`, compressed: 10, uncompressed: 20 }))))).toThrow(/safely/);
-  });
-  it('refuses something that is not a zip at all', () => {
-    expect(() => assertSafeZip(Buffer.from('this is not a spreadsheet, just some text that is long enough'))).toThrow(/safely/);
-    expect(() => assertSafeZip(Buffer.alloc(5))).toThrow(/safely/);
-  });
-  it('the squeeze really is possible, which is why the check exists', () => {
-    expect(zlib.deflateRawSync(Buffer.alloc(20_000_000)).length).toBeLessThan(40_000);
-  });
-});
 
 describe('spreadsheet formulas in exports', () => {
   it('turns anything that looks like a formula into plain text', () => {
@@ -121,5 +83,32 @@ describe('spreadsheet formulas in exports', () => {
   it('applies to every cell of a CSV, and still quotes properly', () => {
     const out = csvOf([['=1+1', 'a,b', 'ok', 5]]);
     expect(out).toContain("'=1+1,\"a,b\",ok,5");
+  });
+});
+
+describe('export preview', () => {
+  const head = ['Reference', 'Amount (PHP)', 'Vendor'];
+  const data = Array.from({ length: 25 }, (_, i) => [`R-${i}`, 0.1, 'Shop']);
+  it('counts and adds up what the file holds, and shows only the first rows', async () => {
+    const { sheetPreview } = await import('../src/lib/exportPreview');
+    const p = sheetPreview({ format: 'xlsx', filename: 'a.xlsx', head, data, found: 25, cap: 20000, show: ['Reference', 'Amount (PHP)'], total: { column: 'Amount (PHP)', label: 'Total' } });
+    expect(p.format).toBe('XLSX');
+    expect(p.count).toBe(25);
+    expect(p.total).toBe(2.5);
+    expect(p.rows).toHaveLength(10);
+    expect(p.rows[0]).toEqual(['R-0', 0.1]);
+    expect(p.columnCount).toBe(3);
+    expect(p.capped).toBe(false);
+  });
+  it('says so when the file is cut short, and copes with a missing column or no rows', async () => {
+    const { sheetPreview } = await import('../src/lib/exportPreview');
+    const cut = sheetPreview({ format: 'csv', filename: 'a.csv', head, data: data.slice(0, 5), found: 30, cap: 5, show: ['Vendor', 'Not a column'] });
+    expect(cut.capped).toBe(true);
+    expect(cut.columns).toEqual(['Vendor']);
+    expect(cut.total).toBeNull();
+    const none = sheetPreview({ format: 'csv', filename: 'a.csv', head, data: [], found: 0, cap: 5, show: ['Reference'], total: { column: 'Amount (PHP)', label: 'Total' } });
+    expect(none.count).toBe(0);
+    expect(none.total).toBe(0);
+    expect(none.rows).toEqual([]);
   });
 });

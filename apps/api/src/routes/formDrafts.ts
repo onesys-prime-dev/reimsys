@@ -15,12 +15,13 @@ formDraftsRouter.use(requireAuth, requirePerm('receipt.create'));
 
 const KEPT_DAYS = 30;
 
+const KEY = z.string().regex(/^[A-Za-z][A-Za-z0-9]{0,40}$/);
 const bodySchema = z.object({
   id: z.number().int().positive().optional(),
   receiptId: z.number().int().positive().nullable().optional(),
   step: z.number().int().min(0).max(20).default(0),
-  // The answers exactly as typed: text and ticks only, nothing that could be run.
-  data: z.record(z.string().regex(/^[A-Za-z][A-Za-z0-9]{0,40}$/), z.union([z.string().max(1000), z.boolean()])).refine((o) => Object.keys(o).length <= 60, 'Too many answers.'),
+  // The answers exactly as typed: text and ticks only, nothing that could be run. The answers to the questions an administrator added are one more list of text, under "extra".
+  data: z.record(KEY, z.union([z.string().max(1000), z.boolean(), z.record(KEY, z.string().max(1000)).refine((o) => Object.keys(o).length <= 30, 'Too many answers.')])).refine((o) => Object.keys(o).length <= 60, 'Too many answers.'),
 });
 
 const idParam = (v: unknown) => {
@@ -29,7 +30,7 @@ const idParam = (v: unknown) => {
   return n;
 };
 
-const parse = (text: string): Record<string, string | boolean> => { try { const v = JSON.parse(text); return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
+const parse = (text: string): Record<string, string | boolean | Record<string, string>> => { try { const v = JSON.parse(text); return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
 
 const brief = (d: { id: number; receiptId: number | null; step: number; data: string; updatedAt: Date }) => {
   const a = parse(d.data);
