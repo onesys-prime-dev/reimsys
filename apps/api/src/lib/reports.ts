@@ -7,7 +7,7 @@ import { cut, PAYMENT_FILTER_LABEL, TRANSACTION_LABEL, VAT_LABEL, batchLabel, ty
 import { dateOnly, deducted, toPay, typeLabel } from './receipts.js';
 import { registerJob } from './jobs.js';
 import { drawLogo } from './logo.js';
-import { readFile, saveFile } from './storage.js';
+import { readFile, removeFile, saveFile } from './storage.js';
 
 export interface ReportFilters { from: string; to: string; categoryId?: number | null; transactionType?: string | null; encoderId?: number | null; batchId?: number | null; payment?: PaymentFilter; scope: Prisma.ReceiptWhereInput }
 
@@ -160,14 +160,17 @@ registerJob('report', async ({ reportId }: { reportId: number }) => {
   const rep = await prisma.liquidationReport.findUnique({ where: { id: reportId } });
   if (!rep) return;
   try {
-    const f = JSON.parse(rep.filters) as ReportFilters;
+    const { replaces, ...saved } = JSON.parse(rep.filters) as ReportFilters & { replaces?: string[] };
+    const f = saved as ReportFilters;
     const label = await filterLabel(f);
     const { rows, total, totals } = await reportRows(f);
     const buf = rep.format === 'pdf' ? await buildPdf(rows, totals, { ...f, label }) : rep.format === 'xlsx' ? await buildXlsx(rows, { ...f, label }) : await buildCsv(rows, totals);
     const filePath = await saveFile('reports', rep.format, buf);
     // Receipts move from approved to paid all the time, so the screen view reads the same rows the file was made from.
     const snapshot = await saveFile('reports', 'json', Buffer.from(JSON.stringify({ rows, total, totals })));
-    await prisma.liquidationReport.update({ where: { id: rep.id }, data: { status: 'ready', filePath, rowCount: rows.length, total, finishedAt: new Date(), error: null, filters: JSON.stringify({ ...JSON.parse(rep.filters), snapshot }) } });
+    await prisma.liquidationReport.update({ where: { id: rep.id }, data: { status: 'ready', filePath, rowCount: rows.length, total, finishedAt: new Date(), error: null, filters: JSON.stringify({ ...saved, snapshot }) } });
+    // A refreshed report no longer needs what it was made from before. Only now, so a failure keeps the old file.
+    for (const old of replaces ?? []) await removeFile(old).catch(() => {});
   } catch (err) {
     await prisma.liquidationReport.update({ where: { id: rep.id }, data: { status: 'failed', error: cut(err instanceof Error ? err.message : String(err), 300), finishedAt: new Date() } });
     throw err;

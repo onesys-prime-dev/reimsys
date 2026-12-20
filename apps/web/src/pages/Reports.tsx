@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { PAYMENT_FILTERS, PAYMENT_FILTER_LABEL, TRANSACTION_LABEL, TRANSACTION_TYPES, batchLabel, canViewBatches } from '@reimsys/shared';
+import { batchLabel, canViewBatches } from '@reimsys/shared';
 import { Link } from 'react-router-dom';
 import { api, downloadFile, errMsg, fmtDate, fmtDateTime, money, printUrl } from '../api';
 import { useAuth } from '../auth';
+import { RefreshReport } from '../components/RefreshReport';
 import { Empty, Field, Icon, Modal, useToast } from '../ui';
 
 interface Report { id: number; person: string | null; category: string | null; batch: string | null; format: string; status: string; from: string; to: string; rowCount: number | null; total: number | null; error: string | null; createdAt: string; requestedBy: string }
@@ -60,15 +61,13 @@ export function ReportsPage() {
   const toast = useToast();
   const [from, setFrom] = useState(firstOfMonth());
   const [to, setTo] = useState(endOfMonth());
-  const [type, setType] = useState('');
   const [personId, setPersonId] = useState('');
   const [format, setFormat] = useState<'pdf' | 'xlsx' | 'csv'>('pdf');
 
   const [batchId, setBatchId] = useState('');
   const batches = useQuery({ queryKey: ['batches', 'all'], enabled: canViewBatches(can), queryFn: () => api<{ batches: { id: number; code: string; name: string | null }[] }>('/batches?state=all') });
   const people = useQuery({ queryKey: ['encoders'], queryFn: () => api<{ people: { id: number; name: string }[] }>('/receipts/encoders') });
-  const [payment, setPayment] = useState<'all' | 'paid' | 'unpaid'>('all');
-  const qs = new URLSearchParams({ from, to, ...(type ? { transactionType: type } : {}), ...(personId ? { encoderId: personId } : {}), ...(batchId ? { batchId } : {}), ...(payment !== 'all' ? { payment } : {}) }).toString();
+  const qs = new URLSearchParams({ from, to, ...(personId ? { encoderId: personId } : {}), ...(batchId ? { batchId } : {}) }).toString();
   const preview = useQuery({ queryKey: ['report-preview', qs], enabled: !!from && !!to && from <= to, queryFn: () => api<{ count: number; total: number; paid: number; unpaid: number }>(`/reports/preview?${qs}`) });
   const list = useQuery({
     queryKey: ['reports'], queryFn: () => api<{ reports: Report[] }>('/reports'),
@@ -77,7 +76,7 @@ export function ReportsPage() {
   // Confirm makes the report, waits until it is ready (it is built in the background), then downloads the file.
   const gen = useMutation({
     mutationFn: async () => {
-      const { report } = await api<{ report: { id: number } }>('/reports', { method: 'POST', body: { from, to, format, transactionType: type || null, encoderId: personId ? Number(personId) : null, batchId: batchId ? Number(batchId) : null, payment } });
+      const { report } = await api<{ report: { id: number } }>('/reports', { method: 'POST', body: { from, to, format, encoderId: personId ? Number(personId) : null, batchId: batchId ? Number(batchId) : null } });
       qc.invalidateQueries({ queryKey: ['reports'] });
       for (let i = 0; i < 80; i++) {
         await new Promise((r) => setTimeout(r, 750));
@@ -101,8 +100,6 @@ export function ReportsPage() {
     ['Period', `${fmtDate(from)} to ${fmtDate(to)}`],
     ...(personId ? [['Person', people.data?.people.find((p) => String(p.id) === personId)?.name ?? ''] as [string, string]] : []),
     ...(batchId ? [['Batch', batches.data?.batches.find((b) => String(b.id) === batchId)?.code ?? ''] as [string, string]] : []),
-    ...(type ? [['Business transaction', TRANSACTION_LABEL[type as keyof typeof TRANSACTION_LABEL] ?? type] as [string, string]] : []),
-    ...(payment !== 'all' ? [['Payment', PAYMENT_FILTER_LABEL[payment]] as [string, string]] : []),
   ];
   const reports = list.data?.reports ?? [];
   const shown = showAll ? reports : reports.slice(0, 6);
@@ -123,13 +120,11 @@ export function ReportsPage() {
               {(batches.data?.batches.length ?? 0) > 0 && (
                 <Field label="Batch" className="full"><select value={batchId} onChange={(e) => setBatchId(e.target.value)}><option value="">Any batch or none</option>{batches.data!.batches.map((b) => <option key={b.id} value={b.id}>{batchLabel(b)}</option>)}</select></Field>
               )}
-              <Field label="Business transaction"><select value={type} onChange={(e) => setType(e.target.value)}><option value="">All types</option>{TRANSACTION_TYPES.map((t) => <option key={t} value={t}>{TRANSACTION_LABEL[t]}</option>)}</select></Field>
-              <Field label="Payment"><select aria-label="Payment" value={payment} onChange={(e) => setPayment(e.target.value as typeof payment)}>{PAYMENT_FILTERS.map((k) => <option key={k} value={k}>{PAYMENT_FILTER_LABEL[k]}</option>)}</select></Field>
               <div className="f"><span>Format</span><div className="seg">{(['pdf', 'xlsx', 'csv'] as const).map((k) => <button key={k} type="button" className={format === k ? 'on' : ''} onClick={() => setFormat(k)}>{k.toUpperCase()}</button>)}</div></div>
             </div>
             <div className="callout ok" style={{ margin: '18px 0 0' }}>
               <Icon name="info" />
-              <div>{bad ? <b>Choose a valid date range</b> : preview.data ? <><b>{preview.data.count} {payment === 'paid' ? 'paid' : payment === 'unpaid' ? 'not yet paid' : 'approved'} record{preview.data.count === 1 ? '' : 's'} match</b><span>Gross total {money(preview.data.total)} · paid {money(preview.data.paid)} · not yet paid {money(preview.data.unpaid)}</span></> : <b>Checking…</b>}</div>
+              <div>{bad ? <b>Choose a valid date range</b> : preview.data ? <><b>{preview.data.count} approved record{preview.data.count === 1 ? '' : 's'} match</b><span>Gross total {money(preview.data.total)} · paid {money(preview.data.paid)} · not yet paid {money(preview.data.unpaid)}</span></> : <b>Checking…</b>}</div>
             </div>
             <div className="formbar"><button className="btn pri" disabled={bad || !preview.data?.count || gen.isPending || !can('report.generate')} onClick={() => setConfirming(true)} data-testid="report-generate"><Icon name="chart" size={18} />{gen.isPending ? 'Making the report…' : `Generate ${format.toUpperCase()}`}</button></div>
           </div>
@@ -149,6 +144,7 @@ export function ReportsPage() {
               {r.status === 'ready' && (
                 <div className="acts">
                   <Link className="btn sm" to={`/reports/${r.id}`}><Icon name="eye" size={16} />View</Link>
+                  {can('report.generate') && <RefreshReport id={r.id} compact />}
                   <a className="btn sm" href={`/api/reports/${r.id}/file`} aria-label={`Download report ${r.id}`}><Icon name="download" size={16} /></a>
                   {r.format === 'pdf' && <button className="btn sm" aria-label={`Print report ${r.id}`} onClick={() => printUrl(`/api/reports/${r.id}/file?mode=print`)}><Icon name="print" size={16} /></button>}
                 </div>
