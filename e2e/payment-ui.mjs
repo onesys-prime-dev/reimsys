@@ -134,11 +134,10 @@ const apTiles = await appr.page.locator('.tiles').innerText();
 ok('the approver sees approved-not-paid and paid', apTiles.includes('Approved, not paid') && apTiles.includes('Paid'));
 ok('a long invoice number stays inside its column in the lists, and does not make the row tall (it is cut short, with the full text on hover)', await appr.page.evaluate(() => [...document.querySelectorAll('.row')].every((row) => { const c = row.querySelector('.c-cat'); return !c || (c.getBoundingClientRect().right <= row.getBoundingClientRect().right + 1 && row.getBoundingClientRect().height < 110); })));
 await acc.page.goto('/reports');
-const payField = acc.page.getByLabel('Payment');
-const hasPayField = await payField.waitFor({ timeout: 5000 }).then(() => true, () => false);
-if (hasPayField) await payField.selectOption('paid');
-const previewOk = hasPayField && await acc.page.locator('.callout', { hasText: /\d+ paid record/ }).waitFor({ timeout: 8000 }).then(() => true, () => false);
-ok('the report preview counts paid records', previewOk);
+await acc.page.waitForSelector('.rbuild');
+ok('the report form has no Business transaction or Payment filter', (await acc.page.locator('.rbuild').getByText('Business transaction').count()) === 0 && (await acc.page.locator('.rbuild').getByLabel('Payment').count()) === 0);
+const previewOk = await acc.page.locator('.callout', { hasText: /\d+ approved records? match/ }).waitFor({ timeout: 8000 }).then(() => true, () => false);
+ok('the report preview counts the approved and paid records together', previewOk);
 if (previewOk) {
   await acc.page.click('button:has-text("Generate")');
   await Promise.all([acc.page.waitForEvent('download', { timeout: 30000 }), acc.page.click('[data-testid=report-confirm]')]);

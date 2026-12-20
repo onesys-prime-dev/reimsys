@@ -48,6 +48,28 @@ reportsRouter.post('/', requirePerm('report.generate'), async (req, res) => {
   res.status(202).json({ report: { id: rep.id, status: rep.status } });
 });
 
+/**
+ * Makes a past report again from today's data: the same dates, person and batch, and the same view of who may see what.
+ * The Business transaction and Payment filters are dropped (the form no longer has them), the old file and numbers are
+ * replaced once the new ones are ready, and the report stays under its number.
+ */
+reportsRouter.post('/:id/refresh', requirePerm('report.generate'), async (req, res) => {
+  const id = idParam(req.params.id);
+  const rep = await prisma.liquidationReport.findUnique({ where: { id } });
+  if (!rep) throw notFound('Report not found.');
+  if (rep.requestedById !== req.auth!.user.id && !req.auth!.permissions.has('audit.view')) throw forbidden();
+  const { snapshot, replaces: _old, transactionType: _t, payment: _p, ...keep } = JSON.parse(rep.filters) as Record<string, unknown> & { snapshot?: string; replaces?: string[]; transactionType?: unknown; payment?: unknown };
+  const replaces = [rep.filePath, snapshot].filter((x): x is string => !!x);
+  const taken = await prisma.liquidationReport.updateMany({
+    where: { id, status: { not: 'pending' } },
+    data: { status: 'pending', error: null, finishedAt: null, createdAt: new Date(), filters: JSON.stringify({ ...keep, replaces }) },
+  });
+  if (!taken.count) throw conflict('This report is already being made.', 'PENDING');
+  await enqueue('report', { reportId: id });
+  await audit(req, { action: 'report.refreshed', entityType: 'report', entityId: id, summary: `refreshed liquidation report #${id} with today's data` });
+  res.status(202).json({ report: { id, status: 'pending' } });
+});
+
 reportsRouter.get('/', async (req, res) => {
   const all = req.auth!.permissions.has('audit.view');
   const rows = await prisma.liquidationReport.findMany({ where: all ? {} : { requestedById: req.auth!.user.id }, orderBy: { id: 'desc' }, take: 50 });

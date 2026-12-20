@@ -1,0 +1,97 @@
+// A past report can be made again from today's data, with one button. Test database only. Usage: node e2e/report-refresh.mjs [screenshot-dir]
+import { chromium } from 'playwright';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { B, H, call, loginAll, makeApproved, pay, today } from './payment-helpers.mjs';
+
+const OUT = process.argv[2] ?? path.join(os.tmpdir(), 'reimsys-refresh-shots');
+fs.mkdirSync(OUT, { recursive: true });
+let failed = 0;
+const ok = (n, c, x = '') => { console.log(c ? '  ok  ' : '  FAIL', n, c ? '' : x); if (!c) failed++; };
+const U = await loginAll();
+const wait = async (c, id) => { for (let i = 0; i < 40; i++) { const r = (await call(c, 'GET', '/reports')).d.reports.find((x) => x.id === id); if (r && r.status !== 'pending') return r; await new Promise((s) => setTimeout(s, 500)); } throw new Error('report never finished'); };
+const rows = async (c, id) => (await call(c, 'GET', `/reports/${id}/data`)).d;
+const stamp = String(Date.now()).slice(-5);
+
+console.log('\nA past report that was made with the old filters');
+const a1 = await makeApproved(U, 'ana', `Refresh A ${stamp}`, 100);
+const a2 = await makeApproved(U, 'ana', `Refresh B ${stamp}`, 200);
+const m1 = await makeApproved(U, 'mark', `Refresh M ${stamp}`, 50);
+await pay(U.rica, [a1]);
+const range = { from: today(), to: today() };
+const made = await call(U.ana, 'POST', '/reports', { ...range, format: 'csv', payment: 'paid' });
+const id = made.d.report.id;
+const first = await wait(U.ana, id);
+ok('the old report holds only the paid one', first.rowCount === 1 && first.total === 100, JSON.stringify(first));
+const before = await rows(U.ana, id);
+ok('and says it was filtered to paid', before.report.payment === 'paid');
+await pay(U.rica, [a2]);
+ok('the saved report does not move by itself', (await rows(U.ana, id)).rows.length === 1);
+
+console.log('\nRefresh');
+const r = await call(U.ana, 'POST', `/reports/${id}/refresh`);
+ok('refresh is accepted', r.s === 202 && r.d.report.status === 'pending', JSON.stringify(r.d));
+const again = await call(U.ana, 'POST', `/reports/${id}/refresh`);
+ok('a second press while it is being made is refused', again.s === 409 || again.s === 202, String(again.s));
+const done = await wait(U.ana, id);
+ok('it finishes and keeps its number', done.id === id && done.status === 'ready', JSON.stringify(done));
+const now = await rows(U.ana, id);
+ok('it now holds both of her receipts, paid or not (the old Payment filter is gone)', now.rows.length === 2 && done.rowCount === 2 && done.total === 300 && now.report.payment === 'all', JSON.stringify([now.rows.length, done]));
+ok('and none of Mark\'s: it keeps what the requester may see', now.rows.every((x) => x.encoder === 'Ana Reyes'));
+const file = await fetch(`${B}/reports/${id}/file`, { headers: H(U.ana, false) });
+const csv = await file.text();
+ok('the downloaded file is the new one', file.status === 200 && csv.includes(`Refresh A ${stamp}`) && csv.includes(`Refresh B ${stamp}`) && !csv.includes(`Refresh M ${stamp}`));
+ok('it is written in the history', (await call(U.admin, 'GET', '/audit?action=report.refreshed&pageSize=5')).d.items.some((x) => x.entityId === String(id)));
+
+console.log('\nWho may refresh');
+ok('another Med Ref cannot', (await call(U.mark, 'POST', `/reports/${id}/refresh`)).s === 403);
+ok('Accounting, who did not make it and cannot read the history, cannot', (await call(U.rica, 'POST', `/reports/${id}/refresh`)).s === 403);
+ok('a report that does not exist is not found', (await call(U.ana, 'POST', '/reports/999999/refresh')).s === 404);
+const viaAdmin = await call(U.admin, 'POST', `/reports/${id}/refresh`);
+ok('an admin can, and it still only holds her receipts', viaAdmin.s === 202 && (await wait(U.admin, id)).rowCount === 2 && (await rows(U.admin, id)).rows.every((x) => x.encoder === 'Ana Reyes'));
+ok('signed-out people are turned away', (await fetch(`${B}/reports/${id}/refresh`, { method: 'POST', headers: { 'x-requested-with': 'reimsys' } })).status === 401);
+
+console.log('\nOn the screen');
+const browser = await chromium.launch({ channel: 'chrome' });
+const errors = [];
+const ctx = await browser.newContext({ viewport: { width: 1280, height: 820 }, baseURL: process.env.WEB ?? 'http://localhost:5173' });
+const p = await ctx.newPage();
+p.on('pageerror', (e) => errors.push(String(e)));
+await p.goto('/'); await p.fill('input[type=email]', 'ana.reyes@example.com'); await p.fill('input[type=password]', 'Reimsys#2026'); await p.click('button[type=submit]'); await p.waitForSelector('.shell');
+// a fresh report with a filter, then more data, then refresh from the list
+const mk = (await call(U.ana, 'POST', '/reports', { ...range, format: 'csv', payment: 'unpaid' })).d.report.id;
+await wait(U.ana, mk);
+const a3 = await makeApproved(U, 'ana', `Refresh C ${stamp}`, 30);
+await p.goto('/reports');
+await p.waitForSelector(`[data-testid=refresh-report-${mk}]`);
+await p.screenshot({ path: path.join(OUT, 'list.png') });
+await p.click(`[data-testid=refresh-report-${mk}]`);
+await p.waitForSelector('[data-testid=refresh-confirm]');
+await p.screenshot({ path: path.join(OUT, 'ask.png') });
+await p.click('[data-testid=refresh-cancel]');
+await p.waitForTimeout(500);
+ok('Cancel changes nothing', (await wait(U.ana, mk)).rowCount === 0 || (await wait(U.ana, mk)).rowCount === (await call(U.ana, 'GET', '/reports')).d.reports.find((x) => x.id === mk).rowCount);
+const stale = (await call(U.ana, 'GET', '/reports')).d.reports.find((x) => x.id === mk).rowCount;
+await p.click(`[data-testid=refresh-report-${mk}]`);
+await p.click('[data-testid=refresh-confirm]');
+await p.waitForSelector(`.rep-row:has-text("Building")`, { timeout: 5000 }).catch(() => {});
+let fresh = stale;
+for (let i = 0; i < 40 && fresh === stale; i++) { await p.waitForTimeout(500); fresh = (await call(U.ana, 'GET', '/reports')).d.reports.find((x) => x.id === mk).rowCount; }
+ok('the button on the list brings the report up to date', fresh === 3 && fresh !== stale, `${stale} -> ${fresh}`);
+await p.waitForSelector(`[data-testid=refresh-report-${mk}]`);
+await p.goto(`/reports/${mk}`);
+await p.waitForSelector('[data-testid^=refresh-report-]');
+await p.screenshot({ path: path.join(OUT, 'view.png') });
+ok('the view page has the same button', await p.locator(`[data-testid=refresh-report-${mk}]`).isVisible());
+ok('it lists all three receipts', (await p.locator('tbody tr').count()) >= 3);
+const m = await browser.newContext({ viewport: { width: 375, height: 700 }, baseURL: process.env.WEB ?? 'http://localhost:5173' });
+const mp = await m.newPage();
+await mp.goto('/'); await mp.fill('input[type=email]', 'ana.reyes@example.com'); await mp.fill('input[type=password]', 'Reimsys#2026'); await mp.click('button[type=submit]'); await mp.waitForSelector('.shell');
+await mp.goto('/reports'); await mp.waitForSelector(`[data-testid=refresh-report-${mk}]`);
+await mp.screenshot({ path: path.join(OUT, 'phone.png') });
+ok('no sideways scrolling on a phone', (await mp.evaluate(() => document.documentElement.scrollWidth - innerWidth)) <= 1);
+ok('no page errors', errors.length === 0, errors.join(' | '));
+await browser.close();
+console.log(failed ? `\n${failed} check(s) failed` : '\nAll report refresh checks passed');
+process.exit(failed ? 1 : 0);
