@@ -5,6 +5,7 @@ import { api, errMsg } from '../api';
 import { PaymentMethodsCard } from '../components/PaymentMethods';
 import { ChargeLocationsCard } from '../components/ChargeLocations';
 import { Icon, Modal, Switch, useToast } from '../ui';
+import { PastReports } from '../components/PastReports';
 
 interface Data { settings: AppSettings; defaults: AppSettings }
 
@@ -108,6 +109,7 @@ export function AppSettingsTab() {
           <button className="btn" type="button" disabled={remind.isPending} onClick={() => remind.mutate()}>Send reminders now</button>
         </div>
       </section>
+      <PastReports />
       {confirmReset && (
         <Modal title="Reset every setting?" onClose={() => setConfirmReset(false)}>
           <p>All the settings on this page go back to their default values for everyone. Receipts already saved are not changed.</p>

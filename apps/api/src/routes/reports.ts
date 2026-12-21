@@ -49,11 +49,11 @@ reportsRouter.post('/', requirePerm('report.generate'), async (req, res) => {
 });
 
 /**
- * Makes a past report again from today's data: the same dates, person and batch, and the same view of who may see what.
+ * An administrator's tool (Access, Settings). Makes a past report again from today's data: the same dates, person and batch, and the same view of who may see what.
  * The Business transaction and Payment filters are dropped (the form no longer has them), the old file and numbers are
  * replaced once the new ones are ready, and the report stays under its number.
  */
-reportsRouter.post('/:id/refresh', requirePerm('report.generate'), async (req, res) => {
+reportsRouter.post('/:id/refresh', requirePerm('settings.manage'), async (req, res) => {
   const id = idParam(req.params.id);
   const rep = await prisma.liquidationReport.findUnique({ where: { id } });
   if (!rep) throw notFound('Report not found.');
