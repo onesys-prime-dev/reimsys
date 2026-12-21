@@ -4,6 +4,7 @@ import { batchLabel, canViewBatches } from '@reimsys/shared';
 import { Link } from 'react-router-dom';
 import { api, downloadFile, errMsg, fmtDate, fmtDateTime, money, printUrl } from '../api';
 import { useAuth } from '../auth';
+import { RefreshReport } from '../components/RefreshReport';
 import { Empty, Field, Icon, Modal, useToast } from '../ui';
 
 interface Report { id: number; person: string | null; category: string | null; batch: string | null; format: string; status: string; from: string; to: string; rowCount: number | null; total: number | null; error: string | null; createdAt: string; requestedBy: string }
@@ -143,6 +144,7 @@ export function ReportsPage() {
               {r.status === 'ready' && (
                 <div className="acts">
                   <Link className="btn sm" to={`/reports/${r.id}`}><Icon name="eye" size={16} />View</Link>
+                  {can('report.generate') && <RefreshReport id={r.id} compact />}
                   <a className="btn sm" href={`/api/reports/${r.id}/file`} aria-label={`Download report ${r.id}`}><Icon name="download" size={16} /></a>
                   {r.format === 'pdf' && <button className="btn sm" aria-label={`Print report ${r.id}`} onClick={() => printUrl(`/api/reports/${r.id}/file?mode=print`)}><Icon name="print" size={16} /></button>}
                 </div>

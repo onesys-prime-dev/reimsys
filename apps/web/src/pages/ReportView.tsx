@@ -2,6 +2,8 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router-dom';
 import { PAYMENT_FILTER_LABEL } from '@reimsys/shared';
 import { api, fmtDate, fmtDateTime, money, printUrl } from '../api';
+import { RefreshReport } from '../components/RefreshReport';
+import { useAuth } from '../auth';
 import { Empty, Icon } from '../ui';
 
 interface Data {
@@ -15,6 +17,7 @@ interface Data {
 
 export function ReportViewPage() {
   const id = Number(useParams().id);
+  const { can } = useAuth();
   const q = useQuery({ queryKey: ['report-data', id], queryFn: () => api<Data>(`/reports/${id}/data`), refetchInterval: (x) => (x.state.data?.report.status === 'pending' ? 1500 : false) });
   if (q.isError) return <Empty title="Report not found">It may belong to someone else. <Link to="/reports" style={{ color: 'var(--accent)' }}>Back to reports</Link></Empty>;
   if (!q.data) return <div className="empty">Loading…</div>;
@@ -30,6 +33,7 @@ export function ReportViewPage() {
           <div className="meta"><span className="muted">{fmtDate(r.from)} to {fmtDate(r.to)}{r.category ? ` · ${r.category}` : ''}{r.batch ? ` · Batch ${r.batch}` : ''}{r.payment !== 'all' ? ` · ${PAYMENT_FILTER_LABEL[r.payment]}` : ''}</span><span className="muted">· generated {fmtDateTime(r.createdAt)}{r.requestedBy ? ` by ${r.requestedBy}` : ''}</span></div>
         </div>
         <div className="actionbar">
+          {ready && can('report.generate') && <RefreshReport id={r.id} />}
           {ready && <a className="btn" href={`/api/reports/${r.id}/file`}><Icon name="download" size={18} />Download {r.format.toUpperCase()}</a>}
           {ready && r.format === 'pdf' && <button className="btn" onClick={() => printUrl(`/api/reports/${r.id}/file?mode=print`)}><Icon name="print" size={18} />Print</button>}
         </div>
