@@ -65,6 +65,13 @@ jobs:
           [ "$HAS_HOST" = "true" ] || missing="$missing secret:VPS_HOST"
           [ -n "$DEPLOY_PATH" ]    || missing="$missing variable:DEPLOY_PATH"
           [ -n "$SITE_URL" ]       || missing="$missing variable:SITE_URL"
+          case "$SSH_PORT" in
+            ''|*[!0-9]*) echo "::error::SSH_PORT must be a number from 1 to 65535 (got '$SSH_PORT'). Set it under Settings > Environments > $DEPLOY_ENV."; exit 1 ;;
+          esac
+          if [ "$SSH_PORT" -lt 1 ] || [ "$SSH_PORT" -gt 65535 ]; then
+            echo "::error::SSH_PORT must be from 1 to 65535 (got '$SSH_PORT'). Set it under Settings > Environments > $DEPLOY_ENV."
+            exit 1
+          fi
           if [ -n "$missing" ]; then
             echo "::error::The '$DEPLOY_ENV' environment is missing:$missing. Add them under Settings > Environments > $DEPLOY_ENV. Nothing was deployed."
             exit 1
@@ -145,6 +152,17 @@ jobs:
             echo "::warning::VPS_KNOWN_HOSTS is not set for $DEPLOY_ENV, so the server's identity is not verified."
             echo "SSH_OPTS=-p ${SSH_PORT} -o StrictHostKeyChecking=accept-new" >> "$GITHUB_ENV"
           fi
+
+      - name: Check SSH connectivity
+        env:
+          SSH_PORT: ${{ vars.SSH_PORT || '22' }}
+        run: |
+          echo "Checking SSH connectivity for the '$DEPLOY_ENV' environment on port $SSH_PORT..."
+          if ! timeout 15 bash -c 'until (echo > "/dev/tcp/$1/$2") 2>/dev/null; do exit 1; done' _ "$SERVER_HOST" "$SSH_PORT"; then
+            echo "::error::Cannot reach the '$DEPLOY_ENV' SSH server on port $SSH_PORT from the GitHub Actions runner. Verify VPS_HOST, SSH_PORT, and the VPS firewall/provider rules. No server files were changed."
+            exit 1
+          fi
+          echo "SSH port is reachable."
 
       ########################################################
       # Safety checks on the server (before anything is changed)
