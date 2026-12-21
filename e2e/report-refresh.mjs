@@ -1,15 +1,16 @@
-// A past report can be made again from today's data, with one button. Test database only. Usage: node e2e/report-refresh.mjs [screenshot-dir]
+// An administrator can make past reports again from today's data, under Access, Settings. Test database only. Usage: node e2e/report-refresh.mjs [screenshot-dir]
 import { chromium } from 'playwright';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { B, H, call, loginAll, makeApproved, pay, today } from './payment-helpers.mjs';
+import { B, H, call, login, loginAll, makeApproved, pay, today } from './payment-helpers.mjs';
 
 const OUT = process.argv[2] ?? path.join(os.tmpdir(), 'reimsys-refresh-shots');
 fs.mkdirSync(OUT, { recursive: true });
 let failed = 0;
 const ok = (n, c, x = '') => { console.log(c ? '  ok  ' : '  FAIL', n, c ? '' : x); if (!c) failed++; };
 const U = await loginAll();
+U.boss = await login('manager@example.com');
 const wait = async (c, id) => { for (let i = 0; i < 40; i++) { const r = (await call(c, 'GET', '/reports')).d.reports.find((x) => x.id === id); if (r && r.status !== 'pending') return r; await new Promise((s) => setTimeout(s, 500)); } throw new Error('report never finished'); };
 const rows = async (c, id) => (await call(c, 'GET', `/reports/${id}/data`)).d;
 const stamp = String(Date.now()).slice(-5);
@@ -30,9 +31,9 @@ await pay(U.rica, [a2]);
 ok('the saved report does not move by itself', (await rows(U.ana, id)).rows.length === 1);
 
 console.log('\nRefresh');
-const r = await call(U.ana, 'POST', `/reports/${id}/refresh`);
+const r = await call(U.boss, 'POST', `/reports/${id}/refresh`);
 ok('refresh is accepted', r.s === 202 && r.d.report.status === 'pending', JSON.stringify(r.d));
-const again = await call(U.ana, 'POST', `/reports/${id}/refresh`);
+const again = await call(U.boss, 'POST', `/reports/${id}/refresh`);
 ok('a second press while it is being made is refused', again.s === 409 || again.s === 202, String(again.s));
 const done = await wait(U.ana, id);
 ok('it finishes and keeps its number', done.id === id && done.status === 'ready', JSON.stringify(done));
@@ -45,52 +46,76 @@ ok('the downloaded file is the new one', file.status === 200 && csv.includes(`Re
 ok('it is written in the history', (await call(U.admin, 'GET', '/audit?action=report.refreshed&pageSize=5')).d.items.some((x) => x.entityId === String(id)));
 
 console.log('\nWho may refresh');
-ok('another Med Ref cannot', (await call(U.mark, 'POST', `/reports/${id}/refresh`)).s === 403);
-ok('Accounting, who did not make it and cannot read the history, cannot', (await call(U.rica, 'POST', `/reports/${id}/refresh`)).s === 403);
-ok('a report that does not exist is not found', (await call(U.ana, 'POST', '/reports/999999/refresh')).s === 404);
+ok('the Med Ref who made it cannot any more', (await call(U.ana, 'POST', `/reports/${id}/refresh`)).s === 403);
+for (const [key, name] of [['mark', 'another Med Ref'], ['rica', 'Accounting'], ['liza', 'a Checker'], ['paolo', 'an Approver']]) {
+  if (U[key]) ok(`${name} cannot`, (await call(U[key], 'POST', `/reports/${id}/refresh`)).s === 403);
+}
+ok('a report that does not exist is not found', (await call(U.boss, 'POST', '/reports/999999/refresh')).s === 404);
 const viaAdmin = await call(U.admin, 'POST', `/reports/${id}/refresh`);
-ok('an admin can, and it still only holds her receipts', viaAdmin.s === 202 && (await wait(U.admin, id)).rowCount === 2 && (await rows(U.admin, id)).rows.every((x) => x.encoder === 'Ana Reyes'));
+ok('the Super Admin can too, and it still only holds her receipts', viaAdmin.s === 202 && (await wait(U.admin, id)).rowCount === 2 && (await rows(U.admin, id)).rows.every((x) => x.encoder === 'Ana Reyes'));
 ok('signed-out people are turned away', (await fetch(`${B}/reports/${id}/refresh`, { method: 'POST', headers: { 'x-requested-with': 'reimsys' } })).status === 401);
 
 console.log('\nOn the screen');
 const browser = await chromium.launch({ channel: 'chrome' });
 const errors = [];
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 820 }, baseURL: process.env.WEB ?? 'http://localhost:5173' });
-const p = await ctx.newPage();
-p.on('pageerror', (e) => errors.push(String(e)));
-await p.goto('/'); await p.fill('input[type=email]', 'ana.reyes@example.com'); await p.fill('input[type=password]', 'Reimsys#2026'); await p.click('button[type=submit]'); await p.waitForSelector('.shell');
-// a fresh report with a filter, then more data, then refresh from the list
+const signIn = async (email, width, height) => {
+  const ctx = await browser.newContext({ viewport: { width, height }, baseURL: process.env.WEB ?? 'http://localhost:5173' });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await page.goto('/'); await page.fill('input[type=email]', email); await page.fill('input[type=password]', 'Reimsys#2026'); await page.click('button[type=submit]'); await page.waitForSelector('.shell');
+  return page;
+};
+const openSettings = async (page) => { await page.goto('/access'); await page.click('[role=tab]:has-text("Settings")'); await page.waitForSelector('[data-testid=past-reports] .rep-row'); };
+const count = async (c, rid) => (await call(c, 'GET', '/reports')).d.reports.find((x) => x.id === rid).rowCount;
+const until = async (c, rid, want) => { let n; for (let i = 0; i < 40; i++) { n = await count(c, rid); if (n === want) break; await new Promise((s) => setTimeout(s, 500)); } return n; };
+
+// two reports with a filter, then more data, then refresh from the settings
 const mk = (await call(U.ana, 'POST', '/reports', { ...range, format: 'csv', payment: 'unpaid' })).d.report.id;
 await wait(U.ana, mk);
-const a3 = await makeApproved(U, 'ana', `Refresh C ${stamp}`, 30);
-await p.goto('/reports');
-await p.waitForSelector(`[data-testid=refresh-report-${mk}]`);
-await p.screenshot({ path: path.join(OUT, 'list.png') });
+const mk2 = (await call(U.mark, 'POST', '/reports', { ...range, format: 'csv', payment: 'paid' })).d.report.id;
+await wait(U.mark, mk2);
+await makeApproved(U, 'ana', `Refresh C ${stamp}`, 30);
+
+const own = await signIn('ana.reyes@example.com', 1280, 820);
+await own.goto('/reports'); await own.waitForSelector('.rep-row');
+ok('the Reports page has no refresh button now', (await own.locator('[data-testid^=refresh-]').count()) === 0);
+await own.goto(`/reports/${mk}`); await own.waitForSelector('tbody tr, .empty');
+ok('nor has the page of one report', (await own.locator('[data-testid^=refresh-]').count()) === 0);
+
+const p = await signIn('manager@example.com', 1280, 900);
+await openSettings(p);
+await p.locator('[data-testid=past-reports]').scrollIntoViewIfNeeded();
+await p.screenshot({ path: path.join(OUT, 'settings.png') });
+const stale = await count(U.boss, mk);
 await p.click(`[data-testid=refresh-report-${mk}]`);
 await p.waitForSelector('[data-testid=refresh-confirm]');
 await p.screenshot({ path: path.join(OUT, 'ask.png') });
 await p.click('[data-testid=refresh-cancel]');
-await p.waitForTimeout(500);
-ok('Cancel changes nothing', (await wait(U.ana, mk)).rowCount === 0 || (await wait(U.ana, mk)).rowCount === (await call(U.ana, 'GET', '/reports')).d.reports.find((x) => x.id === mk).rowCount);
-const stale = (await call(U.ana, 'GET', '/reports')).d.reports.find((x) => x.id === mk).rowCount;
+await p.waitForTimeout(800);
+ok('Cancel changes nothing', (await count(U.boss, mk)) === stale);
 await p.click(`[data-testid=refresh-report-${mk}]`);
 await p.click('[data-testid=refresh-confirm]');
-await p.waitForSelector(`.rep-row:has-text("Building")`, { timeout: 5000 }).catch(() => {});
-let fresh = stale;
-for (let i = 0; i < 40 && fresh === stale; i++) { await p.waitForTimeout(500); fresh = (await call(U.ana, 'GET', '/reports')).d.reports.find((x) => x.id === mk).rowCount; }
-ok('the button on the list brings the report up to date', fresh === 3 && fresh !== stale, `${stale} -> ${fresh}`);
-await p.waitForSelector(`[data-testid=refresh-report-${mk}]`);
-await p.goto(`/reports/${mk}`);
-await p.waitForSelector('[data-testid^=refresh-report-]');
-await p.screenshot({ path: path.join(OUT, 'view.png') });
-ok('the view page has the same button', await p.locator(`[data-testid=refresh-report-${mk}]`).isVisible());
-ok('it lists all three receipts', (await p.locator('tbody tr').count()) >= 3);
-const m = await browser.newContext({ viewport: { width: 375, height: 700 }, baseURL: process.env.WEB ?? 'http://localhost:5173' });
-const mp = await m.newPage();
-await mp.goto('/'); await mp.fill('input[type=email]', 'ana.reyes@example.com'); await mp.fill('input[type=password]', 'Reimsys#2026'); await mp.click('button[type=submit]'); await mp.waitForSelector('.shell');
-await mp.goto('/reports'); await mp.waitForSelector(`[data-testid=refresh-report-${mk}]`);
-await mp.screenshot({ path: path.join(OUT, 'phone.png') });
-ok('no sideways scrolling on a phone', (await mp.evaluate(() => document.documentElement.scrollWidth - innerWidth)) <= 1);
+const fresh = await until(U.boss, mk, 3);
+ok('the button in the settings brings one report up to date', fresh === 3 && fresh !== stale, `${stale} -> ${fresh}`);
+
+await makeApproved(U, 'ana', `Refresh D ${stamp}`, 40);
+await p.reload(); await openSettings(p);
+const all = (await call(U.boss, 'GET', '/reports')).d.reports;
+ok('Refresh all says how many', (await p.locator('[data-testid=refresh-all]').innerText()).includes(`(${all.length})`), await p.locator('[data-testid=refresh-all]').innerText());
+await p.click('[data-testid=refresh-all]');
+await p.waitForSelector('[data-testid=refresh-confirm]');
+await p.screenshot({ path: path.join(OUT, 'ask-all.png') });
+await p.click('[data-testid=refresh-confirm]');
+ok('Refresh all brings them up to date', (await until(U.boss, mk, 4)) === 4 && (await until(U.boss, id, 4)) === 4, JSON.stringify([await count(U.boss, mk), await count(U.boss, id)]));
+for (const x of all) await wait(U.boss, x.id);
+ok('every one is ready again', (await call(U.boss, 'GET', '/reports')).d.reports.every((x) => x.status === 'ready'));
+ok('and each still holds only its own person\'s receipts', (await rows(U.boss, mk2)).rows.every((x) => x.encoder === 'Mark Dela Cruz'), JSON.stringify((await rows(U.boss, mk2)).rows.map((x) => x.encoder)));
+
+const phone = await signIn('manager@example.com', 375, 700);
+await openSettings(phone);
+await phone.locator('[data-testid=past-reports]').scrollIntoViewIfNeeded();
+await phone.screenshot({ path: path.join(OUT, 'phone.png') });
+ok('no sideways scrolling on a phone', (await phone.evaluate(() => document.documentElement.scrollWidth - innerWidth)) <= 1);
 ok('no page errors', errors.length === 0, errors.join(' | '));
 await browser.close();
 console.log(failed ? `\n${failed} check(s) failed` : '\nAll report refresh checks passed');
