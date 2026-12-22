@@ -14,6 +14,9 @@ U.boss = await login('manager@example.com');
 const wait = async (c, id) => { for (let i = 0; i < 40; i++) { const r = (await call(c, 'GET', '/reports')).d.reports.find((x) => x.id === id); if (r && r.status !== 'pending') return r; await new Promise((s) => setTimeout(s, 500)); } throw new Error('report never finished'); };
 const rows = async (c, id) => (await call(c, 'GET', `/reports/${id}/data`)).d;
 const stamp = String(Date.now()).slice(-5);
+// other checks in the same run add receipts too, so what a report should hold is asked of the server each time
+const holds = async (c, payment) => (await call(c, 'GET', `/reports/preview?from=${today()}&to=${today()}${payment ? `&payment=${payment}` : ''}`)).d;
+const has = (d, ...payees) => payees.every((x) => d.rows.some((r) => r.payee.startsWith(x)));
 
 console.log('\nA past report that was made with the old filters');
 const a1 = await makeApproved(U, 'ana', `Refresh A ${stamp}`, 100);
@@ -21,14 +24,16 @@ const a2 = await makeApproved(U, 'ana', `Refresh B ${stamp}`, 200);
 const m1 = await makeApproved(U, 'mark', `Refresh M ${stamp}`, 50);
 await pay(U.rica, [a1]);
 const range = { from: today(), to: today() };
+const paidNow = await holds(U.ana, 'paid');
 const made = await call(U.ana, 'POST', '/reports', { ...range, format: 'csv', payment: 'paid' });
 const id = made.d.report.id;
 const first = await wait(U.ana, id);
-ok('the old report holds only the paid one', first.rowCount === 1 && first.total === 100, JSON.stringify(first));
+ok('the old report holds only the paid ones', first.rowCount === paidNow.count && first.total === paidNow.total, JSON.stringify([first, paidNow.count]));
 const before = await rows(U.ana, id);
 ok('and says it was filtered to paid', before.report.payment === 'paid');
+ok('with the paid receipt in it and not the unpaid one', has(before, `Refresh A ${stamp}`) && !has(before, `Refresh B ${stamp}`));
 await pay(U.rica, [a2]);
-ok('the saved report does not move by itself', (await rows(U.ana, id)).rows.length === 1);
+ok('the saved report does not move by itself', (await rows(U.ana, id)).rows.length === before.rows.length);
 
 console.log('\nRefresh');
 const r = await call(U.boss, 'POST', `/reports/${id}/refresh`);
@@ -38,7 +43,8 @@ ok('a second press while it is being made is refused', again.s === 409 || again.
 const done = await wait(U.ana, id);
 ok('it finishes and keeps its number', done.id === id && done.status === 'ready', JSON.stringify(done));
 const now = await rows(U.ana, id);
-ok('it now holds both of her receipts, paid or not (the old Payment filter is gone)', now.rows.length === 2 && done.rowCount === 2 && done.total === 300 && now.report.payment === 'all', JSON.stringify([now.rows.length, done]));
+const whole = await holds(U.ana);
+ok('it now holds both of her receipts, paid or not (the old Payment filter is gone)', has(now, `Refresh A ${stamp}`, `Refresh B ${stamp}`) && done.rowCount === whole.count && done.total === whole.total && now.report.payment === 'all', JSON.stringify([now.rows.length, done.rowCount, done.total, whole.count, whole.total]));
 ok('and none of Mark\'s: it keeps what the requester may see', now.rows.every((x) => x.encoder === 'Ana Reyes'));
 const file = await fetch(`${B}/reports/${id}/file`, { headers: H(U.ana, false) });
 const csv = await file.text();
@@ -52,7 +58,7 @@ for (const [key, name] of [['mark', 'another Med Ref'], ['rica', 'Accounting'], 
 }
 ok('a report that does not exist is not found', (await call(U.boss, 'POST', '/reports/999999/refresh')).s === 404);
 const viaAdmin = await call(U.admin, 'POST', `/reports/${id}/refresh`);
-ok('the Super Admin can too, and it still only holds her receipts', viaAdmin.s === 202 && (await wait(U.admin, id)).rowCount === 2 && (await rows(U.admin, id)).rows.every((x) => x.encoder === 'Ana Reyes'));
+ok('the Super Admin can too, and it still only holds her receipts', viaAdmin.s === 202 && (await wait(U.admin, id)).rowCount === whole.count && (await rows(U.admin, id)).rows.every((x) => x.encoder === 'Ana Reyes'));
 ok('signed-out people are turned away', (await fetch(`${B}/reports/${id}/refresh`, { method: 'POST', headers: { 'x-requested-with': 'reimsys' } })).status === 401);
 
 console.log('\nOn the screen');
@@ -95,8 +101,9 @@ await p.waitForTimeout(800);
 ok('Cancel changes nothing', (await count(U.boss, mk)) === stale);
 await p.click(`[data-testid=refresh-report-${mk}]`);
 await p.click('[data-testid=refresh-confirm]');
-const fresh = await until(U.boss, mk, 3);
-ok('the button in the settings brings one report up to date', fresh === 3 && fresh !== stale, `${stale} -> ${fresh}`);
+const withC = (await holds(U.ana)).count;
+const fresh = await until(U.boss, mk, withC);
+ok('the button in the settings brings one report up to date', fresh === withC && fresh !== stale, `${stale} -> ${fresh}`);
 
 await makeApproved(U, 'ana', `Refresh D ${stamp}`, 40);
 await p.reload(); await openSettings(p);
@@ -106,7 +113,8 @@ await p.click('[data-testid=refresh-all]');
 await p.waitForSelector('[data-testid=refresh-confirm]');
 await p.screenshot({ path: path.join(OUT, 'ask-all.png') });
 await p.click('[data-testid=refresh-confirm]');
-ok('Refresh all brings them up to date', (await until(U.boss, mk, 4)) === 4 && (await until(U.boss, id, 4)) === 4, JSON.stringify([await count(U.boss, mk), await count(U.boss, id)]));
+const withD = (await holds(U.ana)).count;
+ok('Refresh all brings them up to date', withD === withC + 1 && (await until(U.boss, mk, withD)) === withD && (await until(U.boss, id, withD)) === withD, JSON.stringify([await count(U.boss, mk), await count(U.boss, id)]));
 for (const x of all) await wait(U.boss, x.id);
 ok('every one is ready again', (await call(U.boss, 'GET', '/reports')).d.reports.every((x) => x.status === 'ready'));
 ok('and each still holds only its own person\'s receipts', (await rows(U.boss, mk2)).rows.every((x) => x.encoder === 'Mark Dela Cruz'), JSON.stringify((await rows(U.boss, mk2)).rows.map((x) => x.encoder)));
